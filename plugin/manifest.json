@@ -1,0 +1,8 @@
+{
+  "title": "Manga Shelf",
+  "description": "Your manga by series, with covers",
+  "id": "manga-shelf",
+  "version": "0.1.0",
+  "home": true,
+  "requires": ["psram"]
+}
