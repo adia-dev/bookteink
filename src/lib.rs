@@ -5,7 +5,11 @@
 
 extern crate alloc;
 
+pub mod epub;
+pub mod library;
+
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 
@@ -75,7 +79,13 @@ fn stem(name: &str) -> Option<&str> {
     (ext.eq_ignore_ascii_case("xtc") || ext.eq_ignore_ascii_case("xtch")).then_some(stem)
 }
 
-/// Folders that never hold manga.
+/// Files CrossPoint opens as books. Its own crash reports are text files too.
+pub fn is_book(name: &str) -> bool {
+    let known = name.rsplit_once('.').is_some_and(|(_, ext)| ["epub", "txt", "md"].iter().any(|e| ext.eq_ignore_ascii_case(e)));
+    known && !name.starts_with('.') && !name.starts_with("crash_report")
+}
+
+/// Folders that never hold books or manga.
 pub fn skip_folder(name: &str) -> bool {
     name.starts_with('.')
         || ["plugins", "fonts", "dictionaries", "screenshots", "sleep", "System Volume Information"]
@@ -99,6 +109,13 @@ pub fn parent(path: &str) -> &str {
         Some(0) | None => "/",
         Some(at) => &path[..at],
     }
+}
+
+/// Where the app kept its files as Manga Shelf, going by where it is now. None when it
+/// still runs from that folder.
+pub fn old_home(home: &str) -> Option<String> {
+    let old = "manga-shelf";
+    (home.starts_with('/') && !file_name(home).eq_ignore_ascii_case(old)).then(|| join(parent(home), old))
 }
 
 /// At most `TEXT_MAX` bytes, cut between characters.
@@ -189,29 +206,39 @@ impl Series {
     }
 }
 
-/// One folder's listing (`name\n`, folders end in `/`): its manga files, in the
-/// card's order, and the folders worth looking into.
-pub fn read_listing(listing: &str) -> (Vec<&str>, Vec<&str>) {
-    let (mut files, mut folders) = (Vec::new(), Vec::new());
+/// What a folder holds, in the card's order.
+#[derive(Default)]
+pub struct Listing<'a> {
+    pub manga: Vec<&'a str>,
+    pub books: Vec<&'a str>,
+    /// Those worth looking into.
+    pub folders: Vec<&'a str>,
+}
+
+/// Reads one folder's listing: `name\n`, folders end in `/`.
+pub fn read_listing(listing: &str) -> Listing<'_> {
+    let mut found = Listing::default();
     for name in listing.lines() {
         match name.strip_suffix('/') {
-            Some(folder) if !folder.is_empty() && !skip_folder(folder) => folders.push(folder),
-            None if is_manga(name) => files.push(name),
+            Some(folder) if !folder.is_empty() && !skip_folder(folder) => found.folders.push(folder),
+            None if is_manga(name) => found.manga.push(name),
+            None if is_book(name) => found.books.push(name),
             _ => {}
         }
     }
-    (files, folders)
+    found
 }
 
-/// Every series on the card. `list` gives a folder's listing, or None when it
+/// Every manga series on the card, and the path of every book. `list` gives a folder's listing, or None when it
 /// cannot be read (that folder is left out, the rest still counts).
-pub fn scan(mut list: impl FnMut(&str) -> Option<String>) -> Vec<Series> {
-    let mut found = Vec::new();
+pub fn scan(mut list: impl FnMut(&str) -> Option<String>) -> (Vec<Series>, Vec<String>) {
+    let (mut found, mut books) = (Vec::new(), Vec::new());
     let mut todo = Vec::new();
     todo.push((String::from("/"), 0));
     while let Some((path, depth)) = todo.pop() {
         let Some(listing) = list(&path) else { continue };
-        let (files, folders) = read_listing(&listing);
+        let Listing { manga: files, books: here, folders } = read_listing(&listing);
+        books.extend(here.iter().map(|name| join(&path, name)));
         if depth < MAX_DEPTH {
             todo.extend(folders.iter().map(|name| (join(&path, name), depth + 1)));
         }
@@ -222,9 +249,10 @@ pub fn scan(mut list: impl FnMut(&str) -> Option<String>) -> Vec<Series> {
         }
     }
     found.sort_by(|a, b| natural_cmp(a.name(), b.name()).then_with(|| a.path.cmp(&b.path)));
-    found
+    (found, books)
 }
 
+/// The app's first name, kept so that the files it wrote then still read.
 const INDEX_HEAD: &str = "manga-shelf 1";
 
 pub fn write_index(shelf: &[Series]) -> String {
@@ -313,6 +341,11 @@ impl Progress {
         out
     }
 
+    /// Whether a file has the shape `to_bytes` gives it: the marker, then whole entries.
+    pub fn is_whole(data: &[u8]) -> bool {
+        data.strip_prefix(b"MSP1").is_some_and(|body| body.len().is_multiple_of(5))
+    }
+
     /// Anything unreadable starts empty: it is only a copy of what the firmware knows.
     pub fn from_bytes(data: &[u8]) -> Progress {
         let mut entries: Vec<(u32, u8)> = match data.strip_prefix(b"MSP1") {
@@ -344,6 +377,7 @@ pub fn next_up(percents: &[u8]) -> usize {
 pub struct Recent<'a> {
     pub path: &'a str,
     pub title: &'a str,
+    pub author: &'a str,
     pub percent: i32,
 }
 
@@ -354,8 +388,9 @@ pub fn read_recents(text: &str) -> Vec<Recent<'_>> {
             let mut fields = line.split('\t');
             let path = fields.next().filter(|p| p.starts_with('/'))?;
             let title = fields.next()?;
-            let percent = fields.nth(1)?.parse().ok()?;
-            Some(Recent { path, title, percent })
+            let author = fields.next()?;
+            let percent = fields.next()?.parse().ok()?;
+            Some(Recent { path, title, author, percent })
         })
         .collect()
 }
@@ -377,6 +412,49 @@ pub fn read_cover(data: &[u8]) -> Option<Cover<'_>> {
     let height = u16::from_le_bytes([head[2], head[3]]) as usize;
     let whole = width > 0 && height > 0 && rows.len() == width.div_ceil(8) * height;
     whole.then_some(Cover { width: width as i32, height: height as i32, rows })
+}
+
+/// The part of a 1-bit picture that fits in `w` by `h`, cut evenly from both sides,
+/// as a `.cover.x4` file's bytes. None when it is not whole, or is the stand-in
+/// CrossPoint gives a book without a cover: white on top, all black below.
+pub fn fit_cover(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
+    let (head, rows) = data.split_at_checked(4)?;
+    let (from_w, from_h) = (u16::from_le_bytes([head[0], head[1]]) as usize, u16::from_le_bytes([head[2], head[3]]) as usize);
+    let stride = from_w.div_ceil(8);
+    if from_w == 0 || from_h == 0 || rows.len() != stride * from_h {
+        return None;
+    }
+    let dark = |x: usize, y: usize| rows[y * stride + x / 8] & (0x80 >> (x % 8)) != 0;
+    let stand_in = from_w == from_h * 2 / 3 && (from_h / 3..from_h).all(|y| (0..from_w).all(|x| dark(x, y)));
+    if stand_in {
+        return None;
+    }
+    let (left, top) = (from_w.saturating_sub(w) / 2, from_h.saturating_sub(h) / 2);
+    Some(paint(from_w.min(w), from_h.min(h), |x, y| dark(left + x, top + y)))
+}
+
+/// A cover at half its size, its greys kept as well as one bit allows.
+pub fn half_cover(cover: &Cover) -> Vec<u8> {
+    let stride = (cover.width as usize).div_ceil(8);
+    let dark = |x: usize, y: usize| (cover.rows[y * stride + x / 8] >> (7 - x % 8)) & 1;
+    paint(cover.width as usize / 2, cover.height as usize / 2, |x, y| {
+        let ink = dark(2 * x, 2 * y) + dark(2 * x + 1, 2 * y) + dark(2 * x, 2 * y + 1) + dark(2 * x + 1, 2 * y + 1);
+        ink > [[0, 2], [3, 1]][y % 2][x % 2]
+    })
+}
+
+fn paint(w: usize, h: usize, dark: impl Fn(usize, usize) -> bool) -> Vec<u8> {
+    let stride = w.div_ceil(8);
+    let mut out = vec![0; 8 + stride * h];
+    out[..4].copy_from_slice(b"MSC1");
+    out[4..6].copy_from_slice(&(w as u16).to_le_bytes());
+    out[6..8].copy_from_slice(&(h as u16).to_le_bytes());
+    for y in 0..h {
+        for x in (0..w).filter(|&x| dark(x, y)) {
+            out[8 + y * stride + x / 8] |= 0x80 >> (x % 8);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -414,7 +492,7 @@ mod tests {
 
     fn card(folders: &[(&str, &str)]) -> Vec<Series> {
         let map: HashMap<&str, &str> = folders.iter().copied().collect();
-        scan(|path| map.get(path).map(|s| s.to_string()))
+        scan(|path| map.get(path).map(|s| s.to_string())).0
     }
 
     #[test]
@@ -464,6 +542,17 @@ mod tests {
         assert_eq!(p.set("/a", -1), 60);
         assert_eq!(p.get("/a"), 0);
         assert_eq!(Progress::from_bytes(b"junk").get("/a"), 0);
+        let data = p.to_bytes();
+        assert!(Progress::is_whole(&data) && Progress::is_whole(b"MSP1"));
+        assert!(!Progress::is_whole(&data[..data.len() - 1]) && !Progress::is_whole(b"junk") && !Progress::is_whole(b""));
+    }
+
+    #[test]
+    fn the_folder_it_had_before() {
+        assert_eq!(old_home("/plugins/bookteink").as_deref(), Some("/plugins/manga-shelf"));
+        assert_eq!(old_home("/app").as_deref(), Some("/manga-shelf"));
+        assert_eq!(old_home("/plugins/Manga-Shelf"), None);
+        assert_eq!(old_home(""), None);
     }
 
     #[test]
@@ -496,5 +585,19 @@ mod tests {
         assert!(read_cover(&data[..11]).is_none());
         assert!(read_cover(b"MSC1").is_none());
         assert!(read_cover(b"").is_none());
+
+        // a wide picture, dark in its middle column block
+        let wide = paint(200, 160, |x, _| (90..110).contains(&x));
+        let cut = fit_cover(&wide[4..], 116, 160).unwrap();
+        let cut = read_cover(&cut).unwrap();
+        assert_eq!((cut.width, cut.height), (116, 160));
+        assert_eq!((cut.rows[0], cut.rows[7] != 0), (0, true));
+        let small = half_cover(&cut);
+        let small = read_cover(&small).unwrap();
+        assert_eq!((small.width, small.height, small.rows[0]), (58, 80, 0));
+        assert!(small.rows[3] != 0);
+        let stand_in = paint(106, 160, |_, y| y >= 53);
+        assert!(fit_cover(&stand_in[4..], 116, 160).is_none());
+        assert!(fit_cover(&wide[4..900], 116, 160).is_none() && fit_cover(b"", 1, 1).is_none());
     }
 }

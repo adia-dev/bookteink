@@ -1,9 +1,9 @@
 [package]
-name = "manga-shelf"
-version = "0.1.0"
+name = "bookteink"
+version = "0.2.0"
 edition = "2024"
 license = "MIT"
-description = "A manga library for CrossPoint e-readers: a cover grid, one tile per series"
+description = "A bookshelf for CrossPoint e-readers: books and manga with covers, by series"
 publish = false
 
 [lib]
@@ -12,7 +12,7 @@ path = "src/lib.rs"
 
 # Only builds for the reader: --target riscv32im-unknown-none-elf
 [[bin]]
-name = "manga-shelf"
+name = "bookteink"
 path = "src/main.rs"
 test = false
 
@@ -24,3 +24,6 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 panic = "abort"
+
+[dependencies]
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }

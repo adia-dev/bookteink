@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Turns pictures into Manga Shelf covers.
+"""Turns pictures into Bookteink covers.
 
     make_covers.py <manga folder>
 
