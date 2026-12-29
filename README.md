@@ -108,6 +108,7 @@ the first page of covers, Back leaves. Start the swipe further in.
 ## Build and test
 
 You need Rust, Python 3, make, a C++ compiler, and the zlib and OpenSSL headers.
+On Linux, also LLVM, for `llvm-objcopy`.
 
 ```sh
 git clone https://github.com/adia-dev/manga-shelf

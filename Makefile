@@ -5,7 +5,8 @@
 TARGET = riscv32im-unknown-none-elf
 ELF = target/$(TARGET)/release/manga-shelf
 VERSION = $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
-OBJCOPY = $(firstword $(wildcard $(shell rustc --print sysroot)/lib/rustlib/*/bin/rust-objcopy) llvm-objcopy)
+# Rust's own copy cannot find its library on some Linux toolchains.
+OBJCOPY = $(firstword $(shell command -v llvm-objcopy) $(wildcard $(shell rustc --print sysroot)/lib/rustlib/*/bin/rust-objcopy))
 RUNNER = vendor/dessen/build/dessen
 APP = dist/manga-shelf
 
