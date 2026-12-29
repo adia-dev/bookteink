@@ -1,11 +1,11 @@
-# Manga Shelf: a manga library for the Xteink X4 Pro
+# Bookteink (formerly Manga Shelf): a manga library for the Xteink X4 Pro
 
-[![Tests](https://github.com/adia-dev/manga-shelf/actions/workflows/test.yml/badge.svg)](https://github.com/adia-dev/manga-shelf/actions/workflows/test.yml)
-[![Release](https://img.shields.io/github/v/release/adia-dev/manga-shelf?include_prereleases)](https://github.com/adia-dev/manga-shelf/releases)
+[![Tests](https://github.com/adia-dev/bookteink/actions/workflows/test.yml/badge.svg)](https://github.com/adia-dev/bookteink/actions/workflows/test.yml)
+[![Release](https://img.shields.io/github/v/release/adia-dev/bookteink?include_prereleases)](https://github.com/adia-dev/bookteink/releases)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 
 See your XTC and XTCH manga as a grid of covers, one per series, and pick up at the chapter
-where you stopped. Manga Shelf is a small app for
+where you stopped. Bookteink, called Manga Shelf up to version 0.1.0, is a small app for
 [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader), the open-source
 e-reader firmware.
 
@@ -14,9 +14,12 @@ e-reader firmware.
 *Screenshots from CrossPoint's simulator, with invented series and generated covers.*
 
 > [!IMPORTANT]
-> **Early version, tested in the simulator only, not yet on a real reader.** It needs a
-> development build of CrossPoint: release 2.1.0 cannot run it. This is an unofficial
-> community app, not made or endorsed by Xteink or the CrossPoint project.
+> **Early version.** 0.1.0 is confirmed to work on a real X4 Pro. It needs a development build of
+> CrossPoint: release 2.1.0 cannot run it. This is an unofficial community app, not made by,
+> endorsed by or affiliated with Xteink or the CrossPoint project.
+
+**Coming next:** a version for books as well as manga, under the new name. Until then the app
+and its folder are still called Manga Shelf, as below.
 
 ## What it does
 
@@ -45,7 +48,7 @@ e-reader firmware.
    [CrossPoint's instructions](https://github.com/crosspoint-reader/crosspoint-reader#install-firmware)
    describe for a specific version.
 2. **Download `manga-shelf-0.1.0.zip`** from the
-   [releases](https://github.com/adia-dev/manga-shelf/releases) and unzip it.
+   [releases](https://github.com/adia-dev/bookteink/releases) and unzip it.
 3. **Copy the `manga-shelf` folder** into a folder named `plugins` at the top of the memory card.
 4. On the reader, set **Settings → Connectivity → Plugins** to Enabled.
 5. Open **Home → Plugins → Manga Shelf**.
@@ -111,8 +114,8 @@ You need Rust, Python 3, make, a C++ compiler, and the zlib and OpenSSL headers.
 On Linux, also LLVM, for `llvm-objcopy`.
 
 ```sh
-git clone https://github.com/adia-dev/manga-shelf
-cd manga-shelf
+git clone https://github.com/adia-dev/bookteink
+cd bookteink
 git submodule update --init
 rustup target add riscv32im-unknown-none-elf
 make          # the app, in dist/manga-shelf
