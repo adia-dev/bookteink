@@ -202,15 +202,17 @@ impl Shelf {
     }
 
     /// The series of the chapter this app opened last, once, and only if
-    /// nothing else was opened since.
+    /// nothing outside it was opened since.
     fn returning(&mut self) -> Option<usize> {
         let path = self.own("opened");
         let opened = String::from_utf8_lossy(self.read(&path)?).into_owned();
         dsn_fs_delete(path.as_bytes());
-        if self.recent.as_ref()?.path != opened {
+        // Or a later chapter: the reader offers the next one at the end of each.
+        let folder = shelf::parent(&opened);
+        if shelf::parent(&self.recent.as_ref()?.path) != folder {
             return None;
         }
-        self.series.iter().position(|s| s.path == shelf::parent(&opened))
+        self.series.iter().position(|s| s.path == folder)
     }
 
     /// `.cover.x4` in the series folder, or the copy that came with the app.
@@ -428,9 +430,16 @@ impl Shelf {
                 text(left + 8, y + 8, COVER_W - 16, COVER_H - 16, s.name(), DSN_FONT_SMALL, DSN_ALIGN_CENTER, lines, DSN_TEXT_BOLD);
             }
         }
-        let under = y + COVER_H + 2;
-        text(x + 4, under, w - 8, self.small, s.name(), DSN_FONT_SMALL, DSN_ALIGN_CENTER, 1, DSN_TEXT_BOLD);
-        text(x + 4, under + self.small, w - 8, self.small, &status(s), DSN_FONT_SMALL, DSN_ALIGN_CENTER, 1, 0);
+        // How far along, in the cover's corner.
+        let count = status(s);
+        let (bw, bh) = (width(&count, DSN_FONT_SMALL) + 12, self.small + 2);
+        let (bx, by) = (left + COVER_W - bw, y + COVER_H - bh);
+        dsn_fill(bx, by, bw, bh, DSN_WHITE);
+        dsn_stroke(bx, by, bw + 1, bh + 1, DSN_BLACK, 1, 0, 0);
+        text(bx, by, bw, bh, &count, DSN_FONT_SMALL, DSN_ALIGN_CENTER, 1, 0);
+        // A short title stays right under its cover instead of centred in two lines.
+        let lines = if width(s.name(), DSN_FONT_SMALL) <= w - 8 { 1 } else { 2 };
+        text(x + 4, y + COVER_H + 2, w - 8, lines * self.small, s.name(), DSN_FONT_SMALL, DSN_ALIGN_CENTER, lines, 0);
     }
 
     fn draw_nav(&self, focus: Option<usize>) {
@@ -448,19 +457,13 @@ impl Shelf {
     }
 }
 
+/// `25` chapters, `4/25` read, or `Read`.
 fn status(s: &Series) -> String {
     let files = number(s.files as usize);
-    if s.read == s.files {
-        String::from("All read")
-    } else if s.read > 0 {
-        number(s.read as usize) + "/" + &files + " read"
-    } else {
-        files + match (s.grouped, s.files) {
-            (true, 1) => " file",
-            (true, _) => " files",
-            (false, 1) => " chapter",
-            (false, _) => " chapters",
-        }
+    match s.read {
+        0 => files,
+        read if read == s.files => String::from("Read"),
+        read => number(read as usize) + "/" + &files,
     }
 }
 

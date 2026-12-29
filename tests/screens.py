@@ -78,7 +78,7 @@ class Screens(unittest.TestCase):
     def test_one_series_no_cover(self):
         self.card.series("/Mangas/Solo", chapters("Solo", 1, 1))
         self.card.run()
-        self.shows("1 series", "Solo", "1 chapter")
+        self.shows("1 series", "Solo", "1")
         self.assertNotIn("bitmap", self.card.last)
 
     def test_covers(self):
@@ -97,7 +97,7 @@ class Screens(unittest.TestCase):
         self.card.series("/plugins/x", ["y.xtch"])
         self.card.series("/Books", ["novel.epub"])
         self.card.run()
-        self.shows("2 series on this card", "Deep", "3 chapters", "Real", "1 chapter")
+        self.shows("2 series on this card", "Deep", "3", "Real", "1")
 
     def test_many_series_and_paging(self):
         for n in range(1, 47):
@@ -143,26 +143,33 @@ class Screens(unittest.TestCase):
         self.assertNotIn("Refresh", self.card.texts())
         # Only that once; the grid counts it.
         self.card.run()
-        self.shows("1/5 read", "5 chapters", "Continue Reading  100%", "A, Chapter 1")
+        self.shows("1/5", "5", "Continue Reading  100%", "A, Chapter 1")
         # The top bar reopens it, and starting it again makes it unread.
         self.assertEqual(self.card.run("t100,20;").launched(), ["reader /Mangas/A/A 001.xtch"])
         self.card.opened(("/Mangas/A/A 001.xtch", 10))
         self.card.run("b")
         self.card.run()
-        self.assertNotIn("1/5 read", self.card.texts())
+        self.assertNotIn("1/5", self.card.texts())
+
+    def test_reading_on_in_the_reader(self):
+        self.card.series("/Mangas/A", chapters("A", 1, 5))
+        self.card.run("t80,200;t100,70;")
+        self.card.opened(("/Mangas/A/A 002.xtch", 20), ("/Mangas/A/A 001.xtch", 100))
+        self.card.run()
+        self.shows("A", "Read", "20%", "Chapter 2")
 
     def test_a_book_read_elsewhere(self):
         self.card.series("/Mangas/A", chapters("A", 1, 5))
         self.card.run("t80,200;t100,70;")
         self.card.opened(("/Books/Dune.epub", 12), ("/Mangas/A/A 001.xtch", 100))
         self.card.run()
-        self.shows("Continue Reading  12%", "Dune.epub", "1/5 read")
+        self.shows("Continue Reading  12%", "Dune.epub", "1/5")
         self.assertEqual(self.card.run("t100,20;").launched(), ["reader /Books/Dune.epub"])
 
     def test_grouped_files(self):
         self.card.series("/Mangas/G", ["G 026-050.xtch", "G 001-025.xtch"])
         self.card.run()
-        self.shows("2 files")
+        self.shows("2")
         self.card.run("t80,200;")
         self.shows("Chapters 1-25", "Chapters 26-50")
 
@@ -185,9 +192,9 @@ class Screens(unittest.TestCase):
         self.card.series("/Mangas/New", chapters("New", 1, 2))
         self.assertNotIn("New", self.card.run().texts())
         self.card.run("t336,780;")
-        self.shows("New", "A", "1/2 read")
+        self.shows("New", "A", "1/2")
         self.card.run()
-        self.shows("New", "1/2 read")
+        self.shows("New", "1/2")
 
     def test_series_removed(self):
         self.card.series("/Mangas/A", chapters("A", 1, 1))
@@ -205,7 +212,7 @@ class Screens(unittest.TestCase):
         for name in ("shelf.idx", "progress.bin", "opened"):
             (self.card.root / "app" / name).write_bytes(b"\xff\x00junk")
         self.card.run()
-        self.shows("A", "2 chapters")
+        self.shows("A", "2")
 
     def test_bottom_bar(self):
         for x, place in ((48, 0), (144, 1), (240, 2), (432, 5)):
@@ -246,7 +253,7 @@ class Screens(unittest.TestCase):
 
     def shows_on(self, screen):
         self.card.run(screen=screen)
-        self.shows("S0", "3 chapters", "Settings")
+        self.shows("S0", "3", "Settings")
         width, height = map(int, screen.split("x"))
         for x, y in re.findall(r"^text (-?\d+),(-?\d+)", self.card.last, re.M):
             self.assertTrue(0 <= int(x) < width and 0 <= int(y) < height)
