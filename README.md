@@ -1,31 +1,35 @@
-# Manga Shelf: a manga library for the Xteink X4 Pro
+# Manga Shelf: books and manga on the Xteink X4 Pro
 
 [![Tests](https://github.com/adia-dev/manga-shelf/actions/workflows/test.yml/badge.svg)](https://github.com/adia-dev/manga-shelf/actions/workflows/test.yml)
 [![Release](https://img.shields.io/github/v/release/adia-dev/manga-shelf?include_prereleases)](https://github.com/adia-dev/manga-shelf/releases)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 
-See your XTC and XTCH manga as a grid of covers, one per series, and pick up at the chapter
-where you stopped. Manga Shelf is a small app for
+A home screen for people who read both: the book you are on, tabs, and covers for your ebooks
+and your manga, with every series on one stack. Manga Shelf is a small app for
 [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader), the open-source
 e-reader firmware.
 
-![Two Manga Shelf screens: a grid of nine series covers with chapters read, and the chapter list of one series with chapter 13 at 45 percent](docs/hero.png)
+![Three Manga Shelf screens: the home with the current book, tabs and covers; the list of recent books and chapters; and covers over the full screen](docs/hero.png)
 
-*Screenshots from CrossPoint's simulator, with invented series and generated covers.*
+*Screenshots from CrossPoint's simulator, with invented titles and generated covers.*
 
 > [!IMPORTANT]
-> **Early version, tested in the simulator only, not yet on a real reader.** It needs a
-> development build of CrossPoint: release 2.1.0 cannot run it. This is an unofficial
-> community app, not made or endorsed by Xteink or the CrossPoint project.
+> **Early version.** 0.1.0 works on a real X4 Pro; 0.2.0 has only been tested in the simulator
+> so far. It needs a development build of CrossPoint: release 2.1.0 cannot run it. This is an
+> unofficial community app, not made or endorsed by Xteink or the CrossPoint project.
 
 ## What it does
 
-- Shows every folder that holds `.xtc` or `.xtch` files as one series, wherever it is on the card.
-- Counts the chapters you have read: `12/73` on a cover, `Read` or a percentage in the list.
-- Opens a series at the chapter you are on, and each chapter in CrossPoint's own reader.
-- Reopens your last book from the top line, whether it is manga or not.
-- Can replace CrossPoint's home screen, with Files, Library, Plugins and Settings one tap away.
-- Only reads your manga. What it remembers goes into its own folder.
+- Shows the book or chapter you opened last at the top, with its progress. Tap it to read on.
+- **Home** mixes books and manga, last read first. **Recent** lists what you opened, and
+  **Series**, **Books** and **Manga** narrow it down. Search finds titles, authors and series.
+- Stacks a series under one cover: a manga folder, or ebooks that name the same series.
+  `12/73` means 12 read, and a ribbon means all of it. It opens where you left off.
+- Reads title, author, series and description from EPUB files. TXT and MD files show their name.
+- Fills the screen with covers when you tap the squares at the bottom right.
+- Can replace CrossPoint's home screen. Files, Library, Plugins, File Transfer and Settings are
+  in the menu at the bottom left.
+- Only reads your books. What it remembers goes into its own folder.
 
 ## What you need
 
@@ -34,7 +38,7 @@ e-reader firmware.
   was tested against commit
   [`82bb8a3c`](https://github.com/crosspoint-reader/crosspoint-reader/commit/82bb8a3cb7d0d711afc2a3d360c9c61e00d95171)
   of 27 December 2026.
-- Manga already converted to XTC or XTCH.
+- EPUB, TXT or MD books, or manga already converted to XTC or XTCH.
 
 ## Install
 
@@ -44,16 +48,18 @@ e-reader firmware.
    choose a successful one, and download `firmware-x4pro.bin` under Artifacts. Install it as
    [CrossPoint's instructions](https://github.com/crosspoint-reader/crosspoint-reader#install-firmware)
    describe for a specific version.
-2. **Download `manga-shelf-0.1.0.zip`** from the
+2. **Download `manga-shelf-0.2.0.zip`** from the
    [releases](https://github.com/adia-dev/manga-shelf/releases) and unzip it.
 3. **Copy the `manga-shelf` folder** into a folder named `plugins` at the top of the memory card.
 4. On the reader, set **Settings → Connectivity → Plugins** to Enabled.
-5. Open **Home → Plugins → Manga Shelf**.
+5. Open **Home → Plugins → Manga Shelf**. The first start looks through the whole card.
+
+To update, copy the new folder over the old one. Your progress stays.
 
 ### Make it your home screen
 
-Choose Manga Shelf in **Settings → Display → Home Launcher**. Closing a chapter then brings you
-back to its series. For CrossPoint's own home, hold the top left corner of the screen.
+Choose Manga Shelf in **Settings → Display → Home Launcher**. Closing a chapter or volume then
+brings you back to its series. For CrossPoint's own home, hold the top left corner of the screen.
 
 ### Remove it
 
@@ -69,13 +75,18 @@ Set Home Launcher back to the default and delete `/plugins/manga-shelf` from the
                           .cover.x4                    (optional)
 ```
 
-The folder's name is the series' name. Files are listed in number order (2 before 10, 0.09
+Books can be anywhere. Two or more EPUBs with the same series, as calibre writes it, become
+one stack in the order of their numbers.
+
+For manga, the folder's name is the series' name. Files are listed in number order (2 before 10, 0.09
 before 0.1), and `Clockwork Orchard 014 - Rain.xtch` shows as "Chapter 14 - Rain". A file that
 holds several chapters, like `Clockwork Orchard 001-025.xtch`, shows as "Chapters 1-25".
 
 ## Covers
 
-A series without a cover gets a plain tile with its title. To add covers, put a picture named
+CrossPoint makes the covers of EPUBs, so a page of new books takes a moment the first time.
+
+A manga series without a cover gets a plain tile with its title. To add covers, put a picture named
 `cover.jpg`, `cover.png` or `cover.webp` in each series folder, then run this on your computer
 (Python 3 with [Pillow](https://pillow.readthedocs.io)):
 
@@ -95,13 +106,16 @@ little-endian numbers, then 1-bit rows padded to whole bytes, most significant b
 **It is not in the Plugins list.** Check that Plugins is enabled, that the file is at
 `/plugins/manga-shelf/app.bin`, and that your CrossPoint runs dessen apps (2.1.0 does not).
 
-**New manga is missing.** Tap Refresh. The card is only searched the first time and when you ask.
+**New books are missing.** Choose Refresh in the menu. The card is only searched the first time and when you ask.
 
-**A chapter I finished is not marked Read.** CrossPoint tells apps about the last 10 books.
-If you read more than that before returning to the shelf, tap Refresh and open the series again.
+**Something I finished is not marked as read.** CrossPoint tells apps about the last 10 books.
+If you read more than that before returning to the shelf, choose Refresh, and for manga open
+the series again. An EPUB counts as read once you go past its last page.
+
+**Titles in Japanese show as boxes.** CrossPoint's own font for menus has no Japanese letters.
 
 **Swiping right left the app.** CrossPoint reads a right swipe from the left edge as Back. On
-the first page of covers, Back leaves. Start the swipe further in.
+the first page, Back leaves. Start the swipe further in.
 
 **Does it convert manga, or download it?** No. It shows files that are already on the card.
 
@@ -119,7 +133,8 @@ make          # the app, in dist/manga-shelf
 make test     # unit tests, then the built app on dessen's desktop runner
 ```
 
-`src/lib.rs` holds everything that needs no screen: finding series, sorting, progress.
+`src/lib.rs`, `src/library.rs` and `src/epub.rs` hold everything that needs no screen: finding
+and sorting books, progress, reading EPUBs.
 `src/main.rs` draws and handles touch and keys. `tests/screens.py` runs the app against
 made-up cards. CrossPoint's fonts are wider than the desktop runner's, so check layouts in
 [CrossPoint's simulator](https://github.com/crosspoint-reader/crosspoint-simulator) as well.
@@ -128,7 +143,9 @@ made-up cards. CrossPoint's fonts are wider than the desktop runner's, so check 
 ## Credits and licence
 
 Built on [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader) and
-[dessen](https://github.com/Free-Ink/dessen), its app kit and sandbox.
+[dessen](https://github.com/Free-Ink/dessen), its app kit and sandbox. The layout is inspired by
+[Bookshelf](https://github.com/AndyHazz/bookshelf.koplugin) for KOReader; no code or images come
+from it.
 
 Manga Shelf is under the [MIT licence](LICENSE). See [THIRD_PARTY.md](THIRD_PARTY.md) for the
 software it includes.

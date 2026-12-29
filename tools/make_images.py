@@ -29,21 +29,23 @@ def place(canvas, picture, x, y):
 
 
 def main(font):
-    hero = Image.new("RGB", (1400, 940), DESK)
-    left, right = reader("covers.png", 800), reader("chapters.png", 800)
-    gap = (hero.width - left.width - right.width) // 3
-    place(hero, left, gap, (hero.height - left.height) // 2)
-    place(hero, right, 2 * gap + left.width, (hero.height - right.height) // 2)
+    hero = Image.new("RGB", (1500, 780), DESK)
+    shots = [reader(name, 640) for name in ("home.png", "recent.png", "grid.png")]
+    gap = (hero.width - sum(shot.width for shot in shots)) // 4
+    x = gap
+    for shot in shots:
+        place(hero, shot, x, (hero.height - shot.height) // 2)
+        x += shot.width + gap
     hero.save(DOCS / "hero.png", optimize=True)
 
     social = Image.new("RGB", (1280, 640), PAPER)
     draw = ImageDraw.Draw(social)
     draw.rectangle((760, 0, 1280, 640), fill=DESK)
-    shot = reader("covers.png", 540)
+    shot = reader("home.png", 540)
     place(social, shot, 760 + (520 - shot.width) // 2, (640 - shot.height) // 2)
     draw.text((72, 200), "Manga Shelf", font=ImageFont.truetype(font, 92), fill=INK)
     body = ImageFont.truetype(font, 36)
-    draw.multiline_text((76, 330), "A manga library for the\nXteink X4 Pro and CrossPoint Reader", font=body, fill=INK, spacing=14)
+    draw.multiline_text((76, 330), "Books and manga on the\nXteink X4 Pro and CrossPoint Reader", font=body, fill=INK, spacing=14)
     social.save(DOCS / "social-preview.png", optimize=True)
 
 
