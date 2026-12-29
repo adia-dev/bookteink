@@ -1,4 +1,4 @@
-//! Manga Shelf: the screens. A home with the book being read, tabs and covers, and a
+//! Bookteink: the screens. A home with the book being read, tabs and covers, and a
 //! list for each series. Reading itself is the firmware's: a book opens in it.
 #![no_std]
 #![no_main]
@@ -46,6 +46,8 @@ struct Shelf {
     touch: bool,
     /// The app's own folder.
     home: String,
+    /// The folder beside it from when the app was called Manga Shelf. Only ever read.
+    old: String,
     buf: Vec<u8>,
     lib: Library,
     progress: Progress,
@@ -104,6 +106,7 @@ fn run() -> i32 {
         body: dsn_line_height(DSN_FONT_BODY),
         touch: has(Need::Touch),
         home: String::new(),
+        old: String::new(),
         buf: vec![0; LIST_MAX],
         lib: Library::default(),
         progress: Progress::default(),
@@ -241,18 +244,47 @@ impl Shelf {
         self.buf.get(..usize::try_from(n).ok()?)
     }
 
-    /// A text file of the app's own, of any length.
+    /// A text file of the app's own.
     fn read_text(&mut self, name: &str) -> Option<String> {
-        let path = self.own(name);
+        let data = self.read_all(&self.own(name));
+        String::from_utf8(data).ok().filter(|text| !text.is_empty())
+    }
+
+    /// A file of any length; empty when it is not there.
+    fn read_all(&mut self, path: &str) -> Vec<u8> {
         let mut data = Vec::new();
         loop {
-            let n = OnCard(&path).read_at(data.len() as u32, &mut self.buf);
+            let n = OnCard(path).read_at(data.len() as u32, &mut self.buf);
             data.extend_from_slice(&self.buf[..n]);
             if n < self.buf.len() {
-                break;
+                return data;
             }
         }
-        String::from_utf8(data).ok().filter(|text| !text.is_empty())
+    }
+
+    /// The first start under the new name: copies what Manga Shelf remembered, as far
+    /// as it is whole. Progress goes last: once it is here, this is never done again.
+    fn inherit(&mut self) {
+        let path = self.own("progress.bin");
+        if self.old.is_empty() || self.read(&path).is_some() {
+            return;
+        }
+        let whole: [(&str, fn(&str) -> bool); 4] = [
+            ("shelf.idx", |t| shelf::read_index(t).is_some()),
+            ("books.idx", |t| library::read_books(t).is_some()),
+            ("order.txt", |t| t.starts_with('/') && t.ends_with('\n')),
+            ("view.txt", |t| read_view(t).is_some()),
+        ];
+        for (name, whole) in whole {
+            let data = self.read_all(&shelf::join(&self.old, name));
+            if core::str::from_utf8(&data).is_ok_and(whole) && self.read_all(&self.own(name)).is_empty() {
+                self.write(name, &data);
+            }
+        }
+        let data = self.read_all(&shelf::join(&self.old, "progress.bin"));
+        if Progress::is_whole(&data) {
+            self.write("progress.bin", &data);
+        }
     }
 
     fn list(&mut self, path: &str) -> Option<String> {
@@ -265,6 +297,8 @@ impl Shelf {
         let mut dir = [0; 256];
         let n = dsn_fs_app_dir(&mut dir);
         self.home = usize::try_from(n).ok().and_then(|n| dir.get(..n)).map(|d| String::from_utf8_lossy(d).into_owned()).unwrap_or_default();
+        self.old = shelf::old_home(&self.home).unwrap_or_default();
+        self.inherit();
 
         let path = self.own("progress.bin");
         let known = self.read(&path).map(Progress::from_bytes);
@@ -274,13 +308,13 @@ impl Shelf {
         self.view = self.read_text("view.txt").and_then(|t| read_view(&t)).unwrap_or(View { tab: Tab::Home, page: 0, full: false });
         let manga = self.read_text("shelf.idx").and_then(|t| shelf::read_index(&t));
         let books = self.read_text("books.idx").and_then(|t| library::read_books(&t));
-        let whole = manga.is_some() && books.is_some();
+        let (uncounted, whole) = (manga.is_none(), manga.is_some() && books.is_some());
         self.lib.manga = manga.unwrap_or_default();
         self.lib.books = books.unwrap_or_default();
         if !whole {
             self.rescan();
         }
-        if first_time {
+        if first_time || uncounted {
             self.check_all();
         }
         self.catch_up();
@@ -328,7 +362,7 @@ impl Shelf {
         self.save_books();
     }
 
-    /// The first time only: what was read before the app came.
+    /// What was read before the app came, or before its list of series was lost.
     fn check_all(&mut self) {
         let mut done = 0;
         let all = self.lib.manga.iter().map(|s| s.files as usize).sum();
@@ -457,10 +491,15 @@ impl Shelf {
         waiting
     }
 
-    /// `.cover.x4` in the series folder, or the copy that came with the app.
+    /// `.cover.x4` in the series folder, or the copy that came with the app, now or
+    /// under its old name.
     fn manga_cover(&mut self, folder: &str) -> Vec<u8> {
-        let own = self.own("covers");
-        for path in [shelf::join(folder, ".cover.x4"), shelf::join(&own, &(String::from(file_name(folder)) + ".x4"))] {
+        let name = String::from("covers/") + file_name(folder) + ".x4";
+        let mut paths = vec![shelf::join(folder, ".cover.x4"), self.own(&name)];
+        if !self.old.is_empty() {
+            paths.push(shelf::join(&self.old, &name));
+        }
+        for path in paths {
             if let Some(data) = self.read(&path)
                 && shelf::read_cover(data).is_some()
             {
@@ -749,7 +788,7 @@ impl Shelf {
             status("Nothing opened yet");
             let r = rect(GUTTER, 10, COVER_W, COVER_H);
             frame(r, 2, 0);
-            text(rect(x, top, w, self.body), "Manga Shelf", DSN_FONT_BODY, DSN_ALIGN_LEFT, 1, DSN_TEXT_BOLD);
+            text(rect(x, top, w, self.body), "Bookteink", DSN_FONT_BODY, DSN_ALIGN_LEFT, 1, DSN_TEXT_BOLD);
             let count = number(books) + if books == 1 { " book, " } else { " books, " } + &number(manga) + " manga series";
             text(rect(x, top + self.body, w, 2 * self.small), &count, DSN_FONT_SMALL, DSN_ALIGN_LEFT, 2, 0);
             return;

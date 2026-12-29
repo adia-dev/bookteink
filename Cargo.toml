@@ -1,5 +1,5 @@
 [package]
-name = "manga-shelf"
+name = "bookteink"
 version = "0.2.0"
 edition = "2024"
 license = "MIT"
@@ -12,7 +12,7 @@ path = "src/lib.rs"
 
 # Only builds for the reader: --target riscv32im-unknown-none-elf
 [[bin]]
-name = "manga-shelf"
+name = "bookteink"
 path = "src/main.rs"
 test = false
 

@@ -111,6 +111,13 @@ pub fn parent(path: &str) -> &str {
     }
 }
 
+/// Where the app kept its files as Manga Shelf, going by where it is now. None when it
+/// still runs from that folder.
+pub fn old_home(home: &str) -> Option<String> {
+    let old = "manga-shelf";
+    (home.starts_with('/') && !file_name(home).eq_ignore_ascii_case(old)).then(|| join(parent(home), old))
+}
+
 /// At most `TEXT_MAX` bytes, cut between characters.
 pub fn clip(text: &str) -> &str {
     let mut end = text.len().min(TEXT_MAX);
@@ -245,6 +252,7 @@ pub fn scan(mut list: impl FnMut(&str) -> Option<String>) -> (Vec<Series>, Vec<S
     (found, books)
 }
 
+/// The app's first name, kept so that the files it wrote then still read.
 const INDEX_HEAD: &str = "manga-shelf 1";
 
 pub fn write_index(shelf: &[Series]) -> String {
@@ -331,6 +339,11 @@ impl Progress {
             out.push(*percent);
         }
         out
+    }
+
+    /// Whether a file has the shape `to_bytes` gives it: the marker, then whole entries.
+    pub fn is_whole(data: &[u8]) -> bool {
+        data.strip_prefix(b"MSP1").is_some_and(|body| body.len().is_multiple_of(5))
     }
 
     /// Anything unreadable starts empty: it is only a copy of what the firmware knows.
@@ -529,6 +542,17 @@ mod tests {
         assert_eq!(p.set("/a", -1), 60);
         assert_eq!(p.get("/a"), 0);
         assert_eq!(Progress::from_bytes(b"junk").get("/a"), 0);
+        let data = p.to_bytes();
+        assert!(Progress::is_whole(&data) && Progress::is_whole(b"MSP1"));
+        assert!(!Progress::is_whole(&data[..data.len() - 1]) && !Progress::is_whole(b"junk") && !Progress::is_whole(b""));
+    }
+
+    #[test]
+    fn the_folder_it_had_before() {
+        assert_eq!(old_home("/plugins/bookteink").as_deref(), Some("/plugins/manga-shelf"));
+        assert_eq!(old_home("/app").as_deref(), Some("/manga-shelf"));
+        assert_eq!(old_home("/plugins/Manga-Shelf"), None);
+        assert_eq!(old_home(""), None);
     }
 
     #[test]

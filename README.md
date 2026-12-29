@@ -1,22 +1,24 @@
-# Manga Shelf: books and manga on the Xteink X4 Pro
+# Bookteink: books and manga on the Xteink X4 Pro
 
-[![Tests](https://github.com/adia-dev/manga-shelf/actions/workflows/test.yml/badge.svg)](https://github.com/adia-dev/manga-shelf/actions/workflows/test.yml)
-[![Release](https://img.shields.io/github/v/release/adia-dev/manga-shelf?include_prereleases)](https://github.com/adia-dev/manga-shelf/releases)
+[![Tests](https://github.com/adia-dev/bookteink/actions/workflows/test.yml/badge.svg)](https://github.com/adia-dev/bookteink/actions/workflows/test.yml)
+[![Release](https://img.shields.io/github/v/release/adia-dev/bookteink?include_prereleases)](https://github.com/adia-dev/bookteink/releases)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 
 A home screen for people who read both: the book you are on, tabs, and covers for your ebooks
-and your manga, with every series on one stack. Manga Shelf is a small app for
-[CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader), the open-source
-e-reader firmware.
+and your manga, with every series on one stack. Bookteink (formerly Manga Shelf) is a small app
+for [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader), the open-source
+e-reader firmware. It is inspired by [Bookshelf](https://github.com/AndyHazz/bookshelf.koplugin)
+for KOReader, but not affiliated with it.
 
-![Three Manga Shelf screens: the home with the current book, tabs and covers; the list of recent books and chapters; and covers over the full screen](docs/hero.png)
+![Three Bookteink screens: the home with the current book, tabs and covers; the list of recent books and chapters; and covers over the full screen](docs/hero.png)
 
 *Screenshots from CrossPoint's simulator, with invented titles and generated covers.*
 
 > [!IMPORTANT]
-> **Early version.** 0.1.0 works on a real X4 Pro; 0.2.0 has only been tested in the simulator
-> so far. It needs a development build of CrossPoint: release 2.1.0 cannot run it. This is an
-> unofficial community app, not made or endorsed by Xteink or the CrossPoint project.
+> **Early version.** 0.1.0 is confirmed to work on a real X4 Pro; 0.2.0 has only been tested in
+> the simulator so far. It needs a development build of CrossPoint: release 2.1.0 cannot run it.
+> This is an unofficial community app, not made by, endorsed by or affiliated with Xteink or the
+> CrossPoint project.
 
 ## What it does
 
@@ -34,7 +36,7 @@ e-reader firmware.
 ## What you need
 
 - An Xteink X4 Pro. Other CrossPoint readers with external RAM (PSRAM) may work, but none has been tried.
-- A CrossPoint build that runs dessen apps. That is the `develop` branch for now. Manga Shelf
+- A CrossPoint build that runs dessen apps. That is the `develop` branch for now. Bookteink
   was tested against commit
   [`82bb8a3c`](https://github.com/crosspoint-reader/crosspoint-reader/commit/82bb8a3cb7d0d711afc2a3d360c9c61e00d95171)
   of 27 December 2026.
@@ -48,27 +50,37 @@ e-reader firmware.
    choose a successful one, and download `firmware-x4pro.bin` under Artifacts. Install it as
    [CrossPoint's instructions](https://github.com/crosspoint-reader/crosspoint-reader#install-firmware)
    describe for a specific version.
-2. **Download `manga-shelf-0.2.0.zip`** from the
-   [releases](https://github.com/adia-dev/manga-shelf/releases) and unzip it.
-3. **Copy the `manga-shelf` folder** into a folder named `plugins` at the top of the memory card.
+2. **Download `bookteink-0.2.0.zip`** from the
+   [releases](https://github.com/adia-dev/bookteink/releases) and unzip it.
+3. **Copy the `bookteink` folder** into a folder named `plugins` at the top of the memory card.
 4. On the reader, set **Settings → Connectivity → Plugins** to Enabled.
-5. Open **Home → Plugins → Manga Shelf**. The first start looks through the whole card.
+5. Open **Home → Plugins → Bookteink**. The first start looks through the whole card.
 
 To update, copy the new folder over the old one. Your progress stays.
 
+### Coming from Manga Shelf
+
+Copy the `bookteink` folder beside `/plugins/manga-shelf`, and leave the old folder there for now.
+On its first start Bookteink copies the progress, series and view it finds in it, and never
+changes it. If Manga Shelf was your home screen, choose Bookteink as Home Launcher:
+CrossPoint keeps opening the old app until you do.
+
+After that you can delete `/plugins/manga-shelf`. If you had put covers in its `covers` folder,
+move that folder to `/plugins/bookteink` first.
+
 ### Make it your home screen
 
-Choose Manga Shelf in **Settings → Display → Home Launcher**. Closing a chapter or volume then
+Choose Bookteink in **Settings → Display → Home Launcher**. Closing a chapter or volume then
 brings you back to its series. For CrossPoint's own home, hold the top left corner of the screen.
 
 ### Remove it
 
-Set Home Launcher back to the default and delete `/plugins/manga-shelf` from the card.
+Set Home Launcher back to the default and delete `/plugins/bookteink` from the card.
 
 ## Folders on the card
 
 ```
-/plugins/manga-shelf/app.bin
+/plugins/bookteink/app.bin
                      manifest.json
 /Mangas/Clockwork Orchard/Clockwork Orchard 001.xtch
                           Clockwork Orchard 002.xtch
@@ -104,7 +116,7 @@ little-endian numbers, then 1-bit rows padded to whole bytes, most significant b
 ## Questions
 
 **It is not in the Plugins list.** Check that Plugins is enabled, that the file is at
-`/plugins/manga-shelf/app.bin`, and that your CrossPoint runs dessen apps (2.1.0 does not).
+`/plugins/bookteink/app.bin`, and that your CrossPoint runs dessen apps (2.1.0 does not).
 
 **New books are missing.** Choose Refresh in the menu. The card is only searched the first time and when you ask.
 
@@ -125,11 +137,11 @@ You need Rust, Python 3, make, a C++ compiler, and the zlib and OpenSSL headers.
 On Linux, also LLVM, for `llvm-objcopy`.
 
 ```sh
-git clone https://github.com/adia-dev/manga-shelf
-cd manga-shelf
+git clone https://github.com/adia-dev/bookteink
+cd bookteink
 git submodule update --init
 rustup target add riscv32im-unknown-none-elf
-make          # the app, in dist/manga-shelf
+make          # the app, in dist/bookteink
 make test     # unit tests, then the built app on dessen's desktop runner
 ```
 
@@ -144,8 +156,8 @@ made-up cards. CrossPoint's fonts are wider than the desktop runner's, so check 
 
 Built on [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader) and
 [dessen](https://github.com/Free-Ink/dessen), its app kit and sandbox. The layout is inspired by
-[Bookshelf](https://github.com/AndyHazz/bookshelf.koplugin) for KOReader; no code or images come
-from it.
+[Bookshelf](https://github.com/AndyHazz/bookshelf.koplugin) for KOReader. This project is not
+affiliated with it, and no code or images come from it.
 
-Manga Shelf is under the [MIT licence](LICENSE). See [THIRD_PARTY.md](THIRD_PARTY.md) for the
+Bookteink is under the [MIT licence](LICENSE). See [THIRD_PARTY.md](THIRD_PARTY.md) for the
 software it includes.

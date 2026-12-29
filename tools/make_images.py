@@ -43,9 +43,9 @@ def main(font):
     draw.rectangle((760, 0, 1280, 640), fill=DESK)
     shot = reader("home.png", 540)
     place(social, shot, 760 + (520 - shot.width) // 2, (640 - shot.height) // 2)
-    draw.text((72, 200), "Manga Shelf", font=ImageFont.truetype(font, 92), fill=INK)
+    draw.text((72, 200), "Bookteink", font=ImageFont.truetype(font, 92), fill=INK)
     body = ImageFont.truetype(font, 36)
-    draw.multiline_text((76, 330), "Books and manga on the\nXteink X4 Pro and CrossPoint Reader", font=body, fill=INK, spacing=14)
+    draw.multiline_text((76, 330), "Books and manga on the\nXteink X4 Pro, with\nCrossPoint Reader", font=body, fill=INK, spacing=14)
     social.save(DOCS / "social-preview.png", optimize=True)
 
 
