@@ -1,0 +1,6 @@
+/target
+/dist
+# real covers and cards made from them stay on this Mac
+/local
+__pycache__
+.DS_Store

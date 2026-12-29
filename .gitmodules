@@ -1,0 +1,6 @@
+[submodule "vendor/dessen"]
+	path = vendor/dessen
+	url = https://github.com/Free-Ink/dessen.git
+[submodule "vendor/freeink-sdk"]
+	path = vendor/freeink-sdk
+	url = https://github.com/Free-Ink/freeink-sdk.git
