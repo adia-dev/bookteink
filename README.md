@@ -10,6 +10,7 @@ with external RAM should work.
 - The top line goes on with the last book you opened, manga or not.
 - Swipe, or press the side keys, to turn pages. The bottom bar leads to CrossPoint's own
   screens; Refresh looks for new manga.
+- Back (also a right swipe from the left edge) goes back a page of covers, then leaves.
 
 It only reads your manga. It writes three small files, all in its own folder.
 

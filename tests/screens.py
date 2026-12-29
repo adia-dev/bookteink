@@ -237,6 +237,13 @@ class Screens(unittest.TestCase):
             quiet = self.card.run(keys).out.count("\nrefresh")
             self.assertEqual(self.card.run(keys + "^vnpt240,730;").out.count("\nrefresh"), quiet)
 
+    def test_back_turns_pages_before_leaving(self):
+        for n in range(20):
+            self.card.series(f"/Mangas/S{n}", chapters(f"S{n}", 1, 1))
+        self.card.run("^^b")
+        self.shows("2/3")
+        self.assertEqual(self.card.run("^bbt240,20;").texts(), self.card.run().texts())
+
     def test_never_touches_manga(self):
         self.card.series("/Mangas/A", chapters("A", 1, 30), cover=True)
         def state():

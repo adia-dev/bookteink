@@ -302,6 +302,9 @@ impl Shelf {
             let last = count + NAV.len();
             let mut act = None;
             match ev_type(event) {
+                // CrossPoint reads a right swipe from the left edge as Back, so
+                // one meant to turn a page back must not leave the app.
+                DSN_EV_BACK if self.touch && page > 0 => page -= 1,
                 DSN_EV_BACK => return,
                 DSN_EV_SWIPE_UP | DSN_EV_SWIPE_LEFT => page = (page + 1) % pages,
                 DSN_EV_SWIPE_DOWN | DSN_EV_SWIPE_RIGHT => page = (page + pages - 1) % pages,
