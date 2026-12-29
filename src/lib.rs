@@ -7,7 +7,9 @@ extern crate alloc;
 
 pub mod epub;
 pub mod library;
+pub mod stats;
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -248,16 +250,72 @@ pub fn scan(mut list: impl FnMut(&str) -> Option<String>) -> (Vec<Series>, Vec<S
             found.push(Series { path, files, read: 0, grouped, checked: false });
         }
     }
-    found.sort_by(|a, b| natural_cmp(a.name(), b.name()).then_with(|| a.path.cmp(&b.path)));
     (found, books)
 }
 
-/// The app's first name, kept so that the files it wrote then still read.
-const INDEX_HEAD: &str = "manga-shelf 1";
+// ---- sorting ----
+
+/// Like `sort_by`, but all lists share one copy of the sorting code: each kind of list
+/// would add 4 KB to the app, which is read from the card whenever it opens.
+pub fn sort_by<T>(list: &mut Vec<T>, cmp: impl Fn(&T, &T) -> Ordering) {
+    let order = order_of(list.len(), &|a, b| cmp(&list[a], &list[b]));
+    let mut from: Vec<Option<T>> = core::mem::take(list).into_iter().map(Some).collect();
+    list.extend(order.into_iter().filter_map(|at| from[at].take()));
+}
+
+fn order_of(len: usize, cmp: &dyn Fn(usize, usize) -> Ordering) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..len).collect();
+    order.sort_by(|&a, &b| cmp(a, b));
+    order
+}
+
+/// Like `collect`, which would bring its own sorting code too.
+pub fn map_of<K: Ord, V>(pairs: impl Iterator<Item = (K, V)>) -> BTreeMap<K, V> {
+    let mut map = BTreeMap::new();
+    pairs.for_each(|(key, value)| _ = map.insert(key, value));
+    map
+}
+
+// ---- files of the app's own ----
+
+/// Of what is written, a power cut may keep only part. So a file says how long it is and
+/// what its bytes add up to: `kind length sum`, then the text.
+pub fn seal(kind: &str, body: &str) -> String {
+    let mut out = String::with_capacity(body.len() + 40);
+    out.push_str(kind);
+    for value in [body.len() as u32, sum(body.as_bytes())] {
+        out.push(' ');
+        push_number(&mut out, value);
+    }
+    out.push('\n');
+    out.push_str(body);
+    out
+}
+
+/// The text of a sealed file. None when it is another kind of file, or not whole.
+pub fn unseal<'a>(kind: &str, data: &'a [u8]) -> Option<&'a str> {
+    let end = data.iter().take(60).position(|&b| b == b'\n')?;
+    let head = core::str::from_utf8(&data[..end]).ok()?;
+    let mut numbers = head.strip_prefix(kind)?.strip_prefix(' ')?.split(' ').map(|n| n.parse::<u32>().ok());
+    let (len, sum_then) = (numbers.next()??, numbers.next()??);
+    let body = data[end + 1..].get(..len as usize)?;
+    (sum(body) == sum_then).then(|| core::str::from_utf8(body).ok())?
+}
+
+/// Four bytes at a time: this runs over all the app remembers at every start.
+pub fn sum(data: &[u8]) -> u32 {
+    let mix = |h: u32, v: u32| (h ^ v).wrapping_mul(0x0100_0193).rotate_left(5);
+    let words = data.chunks_exact(4);
+    let rest = words.remainder().iter().fold(data.len() as u32, |h, &b| mix(h, b as u32));
+    words.fold(rest, |h, w| mix(h, u32::from_le_bytes([w[0], w[1], w[2], w[3]])))
+}
+
+/// The kind of file up to 0.2, under the app's first name and not sealed.
+const INDEX_1: &str = "manga-shelf 1\n";
+const INDEX: &str = "manga 2";
 
 pub fn write_index(shelf: &[Series]) -> String {
-    let mut out = String::from(INDEX_HEAD);
-    out.push('\n');
+    let mut out = String::new();
     for s in shelf {
         out.push_str(&s.path);
         for value in [s.files, s.read, s.grouped as u16, s.checked as u16] {
@@ -266,15 +324,15 @@ pub fn write_index(shelf: &[Series]) -> String {
         }
         out.push('\n');
     }
-    out
+    seal(INDEX, &out)
 }
 
-/// None when it is not an index this version wrote whole: scan again.
-pub fn read_index(text: &str) -> Option<Vec<Series>> {
-    let body = text.strip_prefix(INDEX_HEAD)?.strip_prefix('\n')?;
-    if !body.is_empty() && !body.ends_with('\n') {
-        return None;
-    }
+/// None when it was not written whole: scan again.
+pub fn read_index(data: &[u8]) -> Option<Vec<Series>> {
+    let body = match data.strip_prefix(INDEX_1.as_bytes()) {
+        Some(old) => core::str::from_utf8(old).ok().filter(|t| t.is_empty() || t.ends_with('\n'))?,
+        None => unseal(INDEX, data)?,
+    };
     body.lines()
         .map(|line| {
             let mut fields = line.split('\t');
@@ -307,7 +365,7 @@ pub struct Progress {
     entries: Vec<(u32, u8)>,
 }
 
-fn hash(path: &str) -> u32 {
+pub fn hash(path: &str) -> u32 {
     path.bytes().fold(0x811c_9dc5, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193))
 }
 
@@ -331,33 +389,38 @@ impl Progress {
         }
     }
 
+    /// The marker, five bytes an entry, and their sum. Up to 0.2 there was no sum, and
+    /// that version still reads this.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(4 + self.entries.len() * 5);
+        let mut out = Vec::with_capacity(8 + self.entries.len() * 5);
         out.extend_from_slice(b"MSP1");
         for (key, percent) in &self.entries {
             out.extend_from_slice(&key.to_le_bytes());
             out.push(*percent);
         }
+        out.extend_from_slice(&sum(&out).to_le_bytes());
         out
     }
 
-    /// Whether a file has the shape `to_bytes` gives it: the marker, then whole entries.
-    pub fn is_whole(data: &[u8]) -> bool {
-        data.strip_prefix(b"MSP1").is_some_and(|body| body.len().is_multiple_of(5))
-    }
-
-    /// Anything unreadable starts empty: it is only a copy of what the firmware knows.
-    pub fn from_bytes(data: &[u8]) -> Progress {
-        let mut entries: Vec<(u32, u8)> = match data.strip_prefix(b"MSP1") {
-            Some(body) => body
-                .chunks_exact(5)
-                .map(|c| (u32::from_le_bytes([c[0], c[1], c[2], c[3]]), c[4].min(100)))
-                .collect(),
-            None => Vec::new(),
+    /// None when it is not whole: ask the firmware again. `old`: it may be from 0.2 or before.
+    pub fn from_bytes(data: &[u8], old: bool) -> Option<Progress> {
+        let body = data.strip_prefix(b"MSP1")?;
+        let body = match body.len() % 5 {
+            0 if old => body,
+            4 => {
+                let (_, sum_then) = data.split_last_chunk::<4>()?;
+                let whole = sum(&data[..data.len() - 4]) == u32::from_le_bytes(*sum_then);
+                whole.then(|| &body[..body.len() - 4])?
+            }
+            _ => return None,
         };
-        entries.sort_unstable_by_key(|e| e.0);
+        let mut entries: Vec<(u32, u8)> =
+            body.chunks_exact(5).map(|c| (u32::from_le_bytes([c[0], c[1], c[2], c[3]]), c[4].min(100))).collect();
+        if !entries.is_sorted_by_key(|e| e.0) {
+            sort_by(&mut entries, |a, b| a.0.cmp(&b.0));
+        }
         entries.dedup_by_key(|e| e.0);
-        Progress { entries }
+        Some(Progress { entries })
     }
 }
 
@@ -430,7 +493,21 @@ pub fn fit_cover(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
         return None;
     }
     let (left, top) = (from_w.saturating_sub(w) / 2, from_h.saturating_sub(h) / 2);
-    Some(paint(from_w.min(w), from_h.min(h), |x, y| dark(left + x, top + y)))
+    let (w, h) = (from_w.min(w), from_h.min(h));
+    let mut out = blank_cover(w, h);
+    // A byte at a time: a pixel at a time is most of what a page costs.
+    let (skip, shift) = (left / 8, left % 8);
+    for (y, line) in out[8..].chunks_exact_mut(w.div_ceil(8)).enumerate() {
+        let row = &rows[(top + y) * stride..][..stride];
+        for (at, byte) in line.iter_mut().enumerate() {
+            let next = row.get(skip + at + 1).copied().unwrap_or(0);
+            *byte = (u16::from_be_bytes([row[skip + at], next]) << shift >> 8) as u8;
+        }
+        if w % 8 > 0 && let Some(last) = line.last_mut() {
+            *last &= 0xff << (8 - w % 8);
+        }
+    }
+    Some(out)
 }
 
 /// A cover at half its size, its greys kept as well as one bit allows.
@@ -443,12 +520,17 @@ pub fn half_cover(cover: &Cover) -> Vec<u8> {
     })
 }
 
-fn paint(w: usize, h: usize, dark: impl Fn(usize, usize) -> bool) -> Vec<u8> {
-    let stride = w.div_ceil(8);
-    let mut out = vec![0; 8 + stride * h];
+fn blank_cover(w: usize, h: usize) -> Vec<u8> {
+    let mut out = vec![0; 8 + w.div_ceil(8) * h];
     out[..4].copy_from_slice(b"MSC1");
     out[4..6].copy_from_slice(&(w as u16).to_le_bytes());
     out[6..8].copy_from_slice(&(h as u16).to_le_bytes());
+    out
+}
+
+fn paint(w: usize, h: usize, dark: impl Fn(usize, usize) -> bool) -> Vec<u8> {
+    let stride = w.div_ceil(8);
+    let mut out = blank_cover(w, h);
     for y in 0..h {
         for x in (0..w).filter(|&x| dark(x, y)) {
             out[8 + y * stride + x / 8] |= 0x80 >> (x % 8);
@@ -525,11 +607,16 @@ mod tests {
     fn index_round_trip() {
         let shelf = card(&[("/", "É/\n"), ("/É", "É 1.xtch\n")]);
         let text = write_index(&shelf);
-        assert_eq!(read_index(&text), Some(shelf));
-        assert_eq!(read_index(&text[..text.len() - 1]), None); // cut short
-        assert_eq!(read_index("something else"), None);
-        assert_eq!(read_index("manga-shelf 1\n"), Some(vec![]));
-        assert_eq!(read_index("manga-shelf 1\n/a\t1\n"), None);
+        assert_eq!(read_index(text.as_bytes()), Some(shelf));
+        for end in 0..text.len() {
+            assert_eq!(read_index(&text.as_bytes()[..end]), None); // cut short
+        }
+        assert_eq!(read_index(text.replace("1.xtch", "2.xtch").replace("\t1\t", "\t2\t").as_bytes()), None);
+        assert_eq!(read_index(b"something else"), None);
+        // As 0.1 and 0.2 wrote it.
+        assert_eq!(read_index(b"manga-shelf 1\n"), Some(vec![]));
+        assert_eq!(read_index(b"manga-shelf 1\n/a\t1\n"), None);
+        assert_eq!(read_index("manga-shelf 1\n/É\t1\t0\t0\t1\n".as_bytes()).unwrap()[0].name(), "É");
     }
 
     #[test]
@@ -537,14 +624,20 @@ mod tests {
         let mut p = Progress::default();
         assert_eq!((p.set("/a", 40), p.set("/b", 100), p.set("/c", -1)), (0, 0, 0));
         assert_eq!(p.set("/a", 60), 40);
-        let mut p = Progress::from_bytes(&p.to_bytes());
+        let data = p.to_bytes();
+        for end in 0..data.len() {
+            assert!(Progress::from_bytes(&data[..end], false).is_none());
+        }
+        let mut p = Progress::from_bytes(&data, false).unwrap();
         assert_eq!((p.get("/a"), p.get("/b"), p.get("/c")), (60, 100, 0));
         assert_eq!(p.set("/a", -1), 60);
         assert_eq!(p.get("/a"), 0);
-        assert_eq!(Progress::from_bytes(b"junk").get("/a"), 0);
-        let data = p.to_bytes();
-        assert!(Progress::is_whole(&data) && Progress::is_whole(b"MSP1"));
-        assert!(!Progress::is_whole(&data[..data.len() - 1]) && !Progress::is_whole(b"junk") && !Progress::is_whole(b""));
+        // As 0.1 and 0.2 wrote it, and as they read what is written now.
+        let old = &data[..data.len() - 4];
+        assert_eq!(Progress::from_bytes(old, true).unwrap().get("/a"), 60);
+        assert!(Progress::from_bytes(old, false).is_none() && Progress::from_bytes(&old[..old.len() - 1], true).is_none());
+        assert_eq!(data[4..].chunks_exact(5).count(), 2);
+        assert!(Progress::from_bytes(b"junk", true).is_none() && Progress::from_bytes(b"", true).is_none());
     }
 
     #[test]
@@ -592,6 +685,12 @@ mod tests {
         let cut = read_cover(&cut).unwrap();
         assert_eq!((cut.width, cut.height), (116, 160));
         assert_eq!((cut.rows[0], cut.rows[7] != 0), (0, true));
+        // Cropped from any width, it is the same picture.
+        for from in 100..140 {
+            let ink = |x: usize, y: usize| (x * 7 + y * 3) % 5 < 2;
+            let (whole, left) = (paint(from, 170, ink), from.saturating_sub(116) / 2);
+            assert_eq!(fit_cover(&whole[4..], 116, 160).unwrap(), paint(from.min(116), 160, |x, y| ink(x + left, y + 5)));
+        }
         let small = half_cover(&cut);
         let small = read_cover(&small).unwrap();
         assert_eq!((small.width, small.height, small.rows[0]), (58, 80, 0));

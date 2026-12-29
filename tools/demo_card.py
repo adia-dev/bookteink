@@ -5,10 +5,13 @@ and for the pictures in the README. Needs Pillow.
     demo_card.py <new folder>
 """
 import io
+import json
 import math
 import pathlib
+import random
 import struct
 import sys
+import time
 import zipfile
 from html import escape
 
@@ -142,6 +145,26 @@ def epub(path, title, author, series="", number="", about="", picture=None, chap
             z.writestr("OEBPS/cover.jpg", picture, zipfile.ZIP_STORED)
 
 
+def reading_log(now):
+    """Half a year of evenings, as CrossPoint notes them. The same each time, but for the dates."""
+    pick = random.Random(7)
+    manga = [(title, n) for title, count, read, _ in MANGA for n in range(1, read + 1)]
+    manga.sort(key=lambda row: (row[1] // 9, row[0]))
+    books = [(f"/Books/{title[:60]} - {author}.epub", title, percent) for title, author, _, _, _, percent, _ in BOOKS if percent]
+    evening = now // 86400 * 86400 - 12 * 3600
+    for ago in range(170, -1, -1):
+        if ago > 11 and pick.random() < 0.3:
+            continue
+        at = evening - ago * 86400 + 86400 // 2 + pick.randrange(3600)
+        for _ in range(pick.choice([0, 1, 1, 2, 3, 5])):
+            if manga:
+                title, n = manga.pop(0)
+                yield at, pick.randrange(240, 560), 0, 10000, f"{title} {n:03}", f"/Mangas/{title}/{title} {n:03}.xtch"
+                at += 600
+        path, title, percent = books[(ago // 18 + (ago % 5 == 0)) % len(books)]
+        yield at, pick.randrange(300, 2700), 1000, 10000 if ago % 18 == 1 and percent == 100 else 5000, title, path
+
+
 def main(target):
     target = pathlib.Path(target)
     manga, books = [], []
@@ -167,6 +190,11 @@ def main(target):
     while manga or books:
         order += books[:1] + manga[:1]
         manga, books = manga[1:], books[1:]
+    (target / ".crosspoint").mkdir()
+    with open(target / ".crosspoint/reading_sessions.jsonl", "w") as log:
+        for start, secs, begin, end, title, path in reading_log(int(time.time())):
+            row = {"doc": "0" * 32, "start": start, "secs": secs, "tz": 0, "from": begin, "to": end, "title": title, "path": path, "clk": 1}
+            log.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
     (target / ".dessen").mkdir()
     (target / ".dessen/shelf.tsv").write_text("".join(row for _, row in order))
 

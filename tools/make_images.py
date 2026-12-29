@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds docs/hero.png and docs/social-preview.png from the simulator screenshots in
+"""Builds docs/hero.png, docs/stats.png and docs/social-preview.png from the simulator screenshots in
 docs/. Needs Pillow.
 
     make_images.py <a .ttf or .ttc font for the title>
@@ -28,15 +28,20 @@ def place(canvas, picture, x, y):
     canvas.paste(picture, (x, y), picture)
 
 
-def main(font):
-    hero = Image.new("RGB", (1500, 780), DESK)
-    shots = [reader(name, 640) for name in ("home.png", "recent.png", "grid.png")]
-    gap = (hero.width - sum(shot.width for shot in shots)) // 4
+def three(target, *names):
+    canvas = Image.new("RGB", (1500, 780), DESK)
+    shots = [reader(name, 640) for name in names]
+    gap = (canvas.width - sum(shot.width for shot in shots)) // 4
     x = gap
     for shot in shots:
-        place(hero, shot, x, (hero.height - shot.height) // 2)
+        place(canvas, shot, x, (canvas.height - shot.height) // 2)
         x += shot.width + gap
-    hero.save(DOCS / "hero.png", optimize=True)
+    canvas.save(DOCS / target, optimize=True)
+
+
+def main(font):
+    three("hero.png", "home.png", "recent.png", "grid.png")
+    three("stats.png", "calendar.png", "trend.png", "titles.png")
 
     social = Image.new("RGB", (1280, 640), PAPER)
     draw = ImageDraw.Draw(social)

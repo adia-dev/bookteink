@@ -3,18 +3,19 @@
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ops::Range;
 
-
-use crate::{Progress, Series, epub::Meta, file_name, natural_cmp, parent, push_number};
+use crate::{Progress, Series, epub::Meta, file_name, map_of, natural_cmp, parent, push_number, seal, sort_by, unseal};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Book {
     pub path: String,
     /// To notice a changed file; 0 when it was not read.
     pub size: u32,
-    /// CrossPoint has made its cover before, so asking again is quick.
-    pub covered: bool,
+    /// Its blurb stays on the card, and is empty here once written: see `blurb`.
     pub meta: Meta,
+    /// Where in the index file the blurb is.
+    pub blurb: Range<u32>,
 }
 
 /// The name without its extension, for a book that does not tell its title.
@@ -55,27 +56,62 @@ pub fn fold(text: &str) -> String {
     out
 }
 
-const HEAD: &str = "books 1\n";
+const HEAD: &str = "books 2";
+const HEAD_1: &str = "books 1\n";
 
-pub fn write_books(books: &[Book]) -> String {
-    let mut out = String::from(HEAD);
-    for b in books {
+/// The books, then all their blurbs: most of the bytes, and only one is shown at a time.
+pub fn write_books(books: &mut [Book]) -> String {
+    let mut out = String::new();
+    for b in books.iter() {
         out.push_str(&b.path);
-        out.push('\t');
-        push_number(&mut out, b.size);
-        out.push_str(if b.covered { "\t1" } else { "\t0" });
-        for text in [&b.meta.title, &b.meta.author, &b.meta.series, &b.meta.index, &b.meta.about] {
+        for value in [b.size, b.meta.about.len() as u32] {
+            out.push('\t');
+            push_number(&mut out, value);
+        }
+        for text in [&b.meta.title, &b.meta.author, &b.meta.series, &b.meta.index] {
             out.push('\t');
             out.push_str(text);
         }
         out.push('\n');
     }
+    let mut out = seal(HEAD, &out);
+    for b in books {
+        let from = out.len() as u32;
+        out.push_str(&core::mem::take(&mut b.meta.about));
+        b.blurb = from..out.len() as u32;
+    }
     out
 }
 
-/// None when it was not written whole by this version: read the books again.
-pub fn read_books(text: &str) -> Option<Vec<Book>> {
-    let body = text.strip_prefix(HEAD)?;
+/// How much of the file `read_books` needs, going by its start.
+pub fn list_len(data: &[u8]) -> Option<usize> {
+    let end = data.iter().take(60).position(|&b| b == b'\n')?;
+    let head = core::str::from_utf8(&data[..end]).ok()?.strip_prefix(HEAD)?;
+    head.split(' ').nth(1)?.parse::<usize>().ok()?.checked_add(end + 1)
+}
+
+/// None when the list was not written whole: read the books again. The blurbs need not be in `data`.
+pub fn read_books(data: &[u8]) -> Option<Vec<Book>> {
+    let body = unseal(HEAD, data)?;
+    let mut at = (body.as_ptr() as usize - data.as_ptr() as usize + body.len()) as u32;
+    body.lines()
+        .map(|line| {
+            let mut fields = line.split('\t');
+            let path = fields.next().filter(|p| p.starts_with('/'))?;
+            let mut value = || fields.next()?.parse::<u32>().ok();
+            let (size, about) = (value()?, value()?);
+            let mut text = || fields.next().map(String::from);
+            let meta = Meta { title: text()?, author: text()?, series: text()?, index: text()?, about: String::new() };
+            let blurb = at..at.checked_add(about)?;
+            at = blurb.end;
+            Some(Book { path: path.into(), size, meta, blurb })
+        })
+        .collect()
+}
+
+/// The books as 0.2 kept them, blurbs in place. True for those whose cover was made.
+pub fn read_books_1(data: &[u8]) -> Option<Vec<(Book, bool)>> {
+    let body = core::str::from_utf8(data).ok()?.strip_prefix(HEAD_1)?;
     if !body.is_empty() && !body.ends_with('\n') {
         return None;
     }
@@ -87,9 +123,37 @@ pub fn read_books(text: &str) -> Option<Vec<Book>> {
             let covered = fields.next()? == "1";
             let mut text = || fields.next().map(String::from);
             let meta = Meta { title: text()?, author: text()?, series: text()?, index: text()?, about: text()? };
-            Some(Book { path: path.into(), size, covered, meta })
+            Some((Book { path: path.into(), size, meta, blurb: 0..0 }, covered))
         })
         .collect()
+}
+
+/// Bytes that sort like `natural_cmp` of the folded text, but in one go.
+pub fn sort_key(text: &str) -> Vec<u8> {
+    let text = fold(text);
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() + 4);
+    let mut at = 0;
+    while at < bytes.len() {
+        let len = bytes[at..].iter().take_while(|b| b.is_ascii_digit()).count();
+        if len == 0 {
+            out.push(bytes[at]);
+            at += 1;
+            continue;
+        }
+        let digits = &bytes[at..at + len];
+        out.push(b'0');
+        if at >= 2 && bytes[at - 1] == b'.' && bytes[at - 2].is_ascii_digit() {
+            out.extend_from_slice(digits); // after the point: digit by digit
+            out.push(0);
+        } else {
+            let whole = &digits[digits.iter().take_while(|&&b| b == b'0').count()..];
+            out.push(whole.len().min(255) as u8);
+            out.extend_from_slice(whole);
+        }
+        at += len;
+    }
+    out
 }
 
 // ---- the shelf ----
@@ -125,12 +189,32 @@ pub struct Library {
     pub books: Vec<Book>,
     /// Folders of manga and paths of books, last read first.
     pub order: Vec<String>,
+    /// Every tile of the Home tab by name, made by `arrange`.
+    tiles: Vec<Item>,
 }
 
 /// How many last read titles are remembered. After them, by name.
 const ORDER_MAX: usize = 200;
 
 impl Library {
+    /// Sorts manga and books by name, as they are then written: later starts need not.
+    pub fn sort(&mut self) {
+        by_name(&mut self.manga, |s| (s.name(), &s.path));
+        by_name(&mut self.books, |b| (&b.meta.title, &b.path));
+    }
+
+    /// Once the shelf is complete, and after each change to it: puts books of a series
+    /// on one tile, and all tiles in the order of their names.
+    pub fn arrange(&mut self) {
+        let (sets, single) = self.sets();
+        // Three lists: manga and single books are in order already.
+        let mut sets: Vec<(Vec<u8>, Item)> = sets.into_iter().map(|item| (sort_key(self.name(&item)), item)).collect();
+        sort_by(&mut sets, |a, b| a.0.cmp(&b.0));
+        let manga = (0..self.manga.len()).map(|at| (sort_key(self.manga[at].name()), Item::Manga(at)));
+        let single = single.into_iter().map(|item| (sort_key(self.name(&item)), item));
+        self.tiles = merge(merge(manga, sets.into_iter()), single).map(|(_, item)| item).collect();
+    }
+
     pub fn name(&self, item: &Item) -> &str {
         match item {
             Item::Manga(at) => self.manga[*at].name(),
@@ -159,13 +243,18 @@ impl Library {
                 name => by_name.entry(name.to_lowercase()).or_default().push(at),
             }
         }
+        let alone = |books: &Vec<usize>| books.len() == 1;
+        if by_name.values().any(alone) {
+            single.extend(by_name.values().filter(|b| alone(b)).map(|b| Item::Book(b[0])));
+            let place = |item: &Item| if let Item::Book(at) = item { *at } else { 0 };
+            sort_by(&mut single, |a, b| place(a).cmp(&place(b)));
+        }
         let mut sets = Vec::new();
         for (_, mut books) in by_name {
-            if let [at] = books[..] {
-                single.push(Item::Book(at));
+            if alone(&books) {
                 continue;
             }
-            books.sort_by(|&a, &b| {
+            sort_by(&mut books, |&a, &b| {
                 let (a, b) = (&self.books[a], &self.books[b]);
                 // Books without a number come last.
                 let number = |b: &Book| (b.meta.index.is_empty(), b.meta.index.clone());
@@ -179,47 +268,43 @@ impl Library {
 
     /// A tab's tiles in order. `Recent` has none here: it lists files, not titles.
     pub fn items(&self, tab: Tab, query: &str) -> Vec<Item> {
-        let manga = (0..self.manga.len()).map(Item::Manga);
-        let every_book = (0..self.books.len()).map(Item::Book);
-        let mut items: Vec<Item> = match tab {
-            Tab::Recent => return Vec::new(),
-            Tab::Manga => manga.collect(),
-            Tab::Books => every_book.collect(),
-            Tab::Series => manga.chain(self.sets().0).collect(),
+        let stacks = || self.tiles.iter().filter(|item| !matches!(item, Item::Book(_))).cloned();
+        match tab {
+            Tab::Recent => Vec::new(),
+            Tab::Manga => (0..self.manga.len()).map(Item::Manga).collect(),
+            Tab::Books => (0..self.books.len()).map(Item::Book).collect(),
+            Tab::Series => stacks().collect(),
             Tab::Home => {
-                let (sets, single) = self.sets();
-                manga.chain(sets).chain(single).collect()
+                let place: BTreeMap<&str, usize> = map_of(self.order.iter().enumerate().map(|(at, path)| (path.as_str(), at)));
+                let find = |path: &str| place.get(path).copied();
+                let mut lately = Vec::new();
+                let mut rest = Vec::with_capacity(self.tiles.len());
+                for item in &self.tiles {
+                    let at = match item {
+                        Item::Manga(at) => find(&self.manga[*at].path),
+                        Item::Book(at) => find(&self.books[*at].path),
+                        Item::Set(books) => books.iter().filter_map(|&at| find(&self.books[at].path)).min(),
+                    };
+                    match at {
+                        Some(at) => lately.push((at, item.clone())),
+                        None => rest.push(item.clone()),
+                    }
+                }
+                sort_by(&mut lately, |a, b| a.0.cmp(&b.0));
+                lately.into_iter().map(|(_, item)| item).chain(rest).collect()
             }
             Tab::Search => {
                 let query = fold(query.trim());
                 let hit = |text: &str| fold(text).contains(&query);
-                let book = |item: &Item| match item {
-                    Item::Book(at) => {
-                        let meta = &self.books[*at].meta;
-                        hit(&meta.title) || hit(&meta.author) || hit(&meta.series)
-                    }
-                    _ => false,
-                };
-                let stacks = manga.chain(self.sets().0).filter(|item| hit(self.name(item)));
-                stacks.chain(every_book.filter(book)).collect()
+                let books = (0..self.books.len()).filter(|&at| {
+                    let meta = &self.books[at].meta;
+                    hit(&meta.title) || hit(&meta.author) || hit(&meta.series)
+                });
+                let found = stacks().filter(|item| hit(self.name(item))).chain(books.map(Item::Book));
+                let mut keyed: Vec<_> = found.map(|item| (sort_key(self.name(&item)), item)).collect();
+                sort_by(&mut keyed, |a, b| a.0.cmp(&b.0));
+                keyed.into_iter().map(|(_, item)| item).collect()
             }
-        };
-        // Each key once: sorting asks for them again and again.
-        let mut keyed: Vec<(usize, String, Item)> = items
-            .drain(..)
-            .map(|item| (if tab == Tab::Home { self.rank(&item) } else { 0 }, fold(self.name(&item)), item))
-            .collect();
-        keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| natural_cmp(&a.1, &b.1)));
-        keyed.into_iter().map(|(_, _, item)| item).collect()
-    }
-
-    /// How recently it was read: 0 is last. MAX when that is not known.
-    fn rank(&self, item: &Item) -> usize {
-        let place = |path: &str| self.order.iter().position(|p| p == path).unwrap_or(usize::MAX);
-        match item {
-            Item::Manga(at) => place(&self.manga[*at].path),
-            Item::Book(at) => place(&self.books[*at].path),
-            Item::Set(books) => books.iter().map(|&at| place(&self.books[at].path)).min().unwrap_or(usize::MAX),
         }
     }
 
@@ -240,7 +325,8 @@ impl Library {
 
     /// The book series that holds this file.
     pub fn set_of(&self, path: &str) -> Option<Item> {
-        self.sets().0.into_iter().find(|item| matches!(item, Item::Set(books) if books.iter().any(|&at| self.books[at].path == path)))
+        let at = self.books.iter().position(|b| b.path == path)?;
+        self.tiles.iter().find(|item| matches!(item, Item::Set(books) if books.contains(&at))).cloned()
     }
 
     pub fn book(&self, path: &str) -> Option<&Book> {
@@ -257,6 +343,22 @@ impl Library {
     }
 }
 
+/// By name, then path.
+pub fn by_name<T>(list: &mut Vec<T>, of: impl Fn(&T) -> (&str, &String)) {
+    let mut keyed: Vec<(Vec<u8>, T)> = core::mem::take(list).into_iter().map(|t| (sort_key(of(&t).0), t)).collect();
+    sort_by(&mut keyed, |a, b| a.0.cmp(&b.0).then_with(|| of(&a.1).1.cmp(of(&b.1).1)));
+    list.extend(keyed.into_iter().map(|(_, t)| t));
+}
+
+/// Two sorted lists as one; from `a` first when equal.
+fn merge<T>(a: impl Iterator<Item = (Vec<u8>, T)>, b: impl Iterator<Item = (Vec<u8>, T)>) -> impl Iterator<Item = (Vec<u8>, T)> {
+    let (mut a, mut b) = (a.peekable(), b.peekable());
+    core::iter::from_fn(move || match (a.peek(), b.peek()) {
+        (Some(x), Some(y)) if y.0 < x.0 => b.next(),
+        (Some(_), _) => a.next(),
+        _ => b.next(),
+    })
+}
 
 #[cfg(test)]
 mod tests {
@@ -264,12 +366,12 @@ mod tests {
 
     fn book(path: &str, title: &str, series: &str, index: &str) -> Book {
         let meta = Meta { title: title.into(), author: "Ann".into(), series: series.into(), index: index.into(), about: "x".into() };
-        Book { path: path.into(), size: 9, covered: true, meta }
+        Book { path: path.into(), size: 9, meta, blurb: 0..0 }
     }
 
     fn library() -> Library {
         let series = |path: &str| Series { path: path.into(), files: 3, read: 1, grouped: false, checked: true };
-        Library {
+        let mut l = Library {
             manga: vec![series("/m/Alpha"), series("/m/Zeta")],
             books: vec![
                 book("/b/1.epub", "Tenth", "Saga", "10"),
@@ -278,8 +380,11 @@ mod tests {
                 book("/b/4.epub", "Lonely", "One of one", "1"),
                 book("/b/5.epub", "Mango", "", ""),
             ],
-            order: vec![],
-        }
+            ..Library::default()
+        };
+        l.sort();
+        l.arrange();
+        l
     }
 
     fn names(l: &Library, tab: Tab, query: &str) -> Vec<String> {
@@ -296,13 +401,15 @@ mod tests {
         assert_eq!(names(&l, Tab::Search, " SAG "), ["Extra", "saga", "Second", "Tenth"]);
         assert_eq!(names(&l, Tab::Search, "ann").len(), 5);
         let mut accents = library();
-        accents.books[3].meta.title = "Été à l’Œuvre".into();
+        accents.books[1].meta.title = "Été à l’Œuvre".into();
+        accents.sort();
+        accents.arrange();
         assert_eq!(names(&accents, Tab::Books, ""), ["Été à l’Œuvre", "Extra", "Mango", "Second", "Tenth"]);
         assert_eq!(names(&accents, Tab::Search, "a l'oe"), ["Été à l’Œuvre"]);
         assert!(names(&Library::default(), Tab::Home, "").is_empty());
         let set = l.set_of("/b/3.epub").unwrap();
-        assert_eq!(set, Item::Set(vec![1, 0, 2]));
-        assert_eq!((l.volume_label(1), l.volume_label(2)), ("2. Second".into(), "Extra".into()));
+        assert_eq!(set, Item::Set(vec![3, 4, 0]));
+        assert_eq!((l.volume_label(3), l.volume_label(0)), ("2. Second".into(), "Extra".into()));
         assert_eq!(l.set_of("/b/4.epub"), None);
     }
 
@@ -325,17 +432,44 @@ mod tests {
         progress.set("/b/1.epub", 99);
         assert_eq!(l.count(&l.set_of("/b/1.epub").unwrap(), &progress), (3, 1));
         assert_eq!(l.count(&Item::Manga(0), &progress), (3, 1));
-        assert_eq!(l.count(&Item::Book(1), &progress), (1, 1));
+        assert_eq!(l.count(&Item::Book(3), &progress), (1, 1));
+    }
+
+    #[test]
+    fn keys_sort_like_names() {
+        let names = ["A 2", "a 10", "A 10.5", "A 10.05", "A 10.45", "a", "", "É 1", "e 1", "e 01", "Vol. 3", "Vol. 12", "A2B", "A02A", "9", "10", "/", ":", "2.5", "2.50", "2"];
+        for a in names {
+            for b in names {
+                let plain = |s: &str| natural_cmp(&fold(a), s);
+                let order = plain(&fold(b));
+                let keys = sort_key(a).cmp(&sort_key(b));
+                assert!(keys == order || keys.is_eq(), "{a} {b}");
+                assert!(keys.is_ne() || fold(a).replace('0', "") == fold(b).replace('0', ""), "{a} {b}");
+            }
+        }
     }
 
     #[test]
     fn books_round_trip() {
-        let books = library().books;
-        let text = write_books(&books);
-        assert_eq!(read_books(&text), Some(books));
-        assert_eq!(read_books(&text[..text.len() - 1]), None);
-        assert_eq!(read_books("books 1\n"), Some(vec![]));
-        assert_eq!(read_books("books 1\n/a\t1\n"), None);
+        let mut books = library().books;
+        books[1].meta.about = "Un été…".into();
+        books[2].meta.about = String::new();
+        let data = write_books(&mut books);
+        let about = |b: &Book| &data[b.blurb.start as usize..b.blurb.end as usize];
+        assert_eq!((about(&books[0]), about(&books[1]), about(&books[2])), ("x", "Un été…", ""));
+        assert_eq!(books[1].meta.about, "");
+        let list = data.len() - "xUn été…xx".len();
+        for end in 0..data.len() {
+            assert_eq!(read_books(&data.as_bytes()[..end]), (end >= list).then(|| books.clone()));
+        }
+        assert_eq!((list_len(data.as_bytes()), list_len(b"books 1\n"), list_len(b"")), (Some(list), None, None));
+        assert_eq!(read_books(write_books(&mut []).as_bytes()), Some(vec![]));
+        assert_eq!(read_books(b"books 1\n"), None);
+        // As 0.2 wrote them.
+        assert_eq!(read_books_1(b"books 1\n/a\t1\n"), None);
+        assert_eq!(read_books_1(b"books 1\n"), Some(vec![]));
+        let old = read_books_1(b"books 1\n/a.epub\t7\t1\tT\tA\tS\t2\tBlurb\n").unwrap();
+        assert_eq!((old[0].0.size, old[0].1, old[0].0.meta.about.as_str()), (7, true, "Blurb"));
         assert_eq!(title_from("/b/Some Book.v2.epub"), "Some Book.v2");
     }
 }

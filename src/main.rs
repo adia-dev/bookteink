@@ -6,6 +6,8 @@
 
 extern crate alloc;
 
+mod stats_screen;
+
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec;
@@ -14,6 +16,7 @@ use dessen::app::{Need, has, require};
 use dessen::*;
 use shelf::epub::{self, Meta, ReadAt};
 use shelf::library::{self, Book, Item, Library, Tab};
+use shelf::stats::{self, Stats};
 use shelf::{Cover, Progress, file_name, is_book, is_manga, parent};
 
 dessen::heap!(1600 * 1024);
@@ -34,7 +37,7 @@ const TABS: [(&str, Tab); 5] =
 const TAB_H: i32 = 44;
 const FOOT_H: i32 = 48;
 
-const MENU: [&str; 6] = ["Files", "Library", "Plugins", "File Transfer", "Refresh", "Settings"];
+const MENU: [&str; 7] = ["Reading Stats", "Files", "Library", "Plugins", "File Transfer", "Refresh", "Settings"];
 
 struct Shelf {
     w: i32,
@@ -53,7 +56,18 @@ struct Shelf {
     progress: Progress,
     recents: Vec<Recent>,
     covers: BTreeMap<String, Vec<u8>>,
+    /// Books whose cover CrossPoint has made before, so asking again is quick.
+    made: Progress,
+    /// What the book being read is about.
+    blurb: String,
+    stats: Stats,
+    /// CrossPoint keeps a log of reading here.
+    logged: bool,
+    /// Minutes a day; 0 for none.
+    goal: u32,
     view: View,
+    /// `view.txt` as it is on the card.
+    kept_view: String,
     query: String,
 }
 
@@ -112,6 +126,12 @@ fn run() -> i32 {
         progress: Progress::default(),
         recents: Vec::new(),
         covers: BTreeMap::new(),
+        made: Progress::default(),
+        blurb: String::new(),
+        stats: Stats::default(),
+        logged: false,
+        goal: 0,
+        kept_view: String::new(),
         view: View { tab: Tab::Home, page: 0, full: false },
         query: String::new(),
     };
@@ -192,9 +212,9 @@ impl Shelf {
         dsn_refresh();
     }
 
-    /// `message 12/80`, now and then: each one is a flash on the paper.
+    /// `message 12/80`, four times at most: each one is a flash on the paper.
     fn say_step(&self, message: &str, done: usize, all: usize) {
-        if done.is_multiple_of(25) && all > 10 {
+        if done.is_multiple_of((all / 4).max(25)) && all > 10 {
             self.say(&(String::from(message) + " " + &number(done) + "/" + &number(all)));
         }
     }
@@ -250,6 +270,17 @@ impl Shelf {
         String::from_utf8(data).ok().filter(|text| !text.is_empty())
     }
 
+    /// The list of books; its blurbs, most of the file, stay where they are.
+    fn read_books(&mut self) -> Vec<u8> {
+        let path = self.own("books.idx");
+        let first = self.buf.len().min(32 * 1024);
+        let n = OnCard(&path).read_at(0, &mut self.buf[..first]);
+        match library::list_len(&self.buf[..n]) {
+            Some(len) if len <= n => self.buf[..len].to_vec(),
+            _ => self.read_all(&path),
+        }
+    }
+
     /// A file of any length; empty when it is not there.
     fn read_all(&mut self, path: &str) -> Vec<u8> {
         let mut data = Vec::new();
@@ -262,35 +293,28 @@ impl Shelf {
         }
     }
 
-    /// The first start under the new name: copies what Manga Shelf remembered, as far
-    /// as it is whole. Progress goes last: once it is here, this is never done again.
-    fn inherit(&mut self) {
-        let path = self.own("progress.bin");
-        if self.old.is_empty() || self.read(&path).is_some() {
-            return;
-        }
-        let whole: [(&str, fn(&str) -> bool); 4] = [
-            ("shelf.idx", |t| shelf::read_index(t).is_some()),
-            ("books.idx", |t| library::read_books(t).is_some()),
-            ("order.txt", |t| t.starts_with('/') && t.ends_with('\n')),
-            ("view.txt", |t| read_view(t).is_some()),
-        ];
-        for (name, whole) in whole {
-            let data = self.read_all(&shelf::join(&self.old, name));
-            if core::str::from_utf8(&data).is_ok_and(whole) && self.read_all(&self.own(name)).is_empty() {
-                self.write(name, &data);
-            }
-        }
-        let data = self.read_all(&shelf::join(&self.old, "progress.bin"));
-        if Progress::is_whole(&data) {
-            self.write("progress.bin", &data);
-        }
-    }
-
     fn list(&mut self, path: &str) -> Option<String> {
         let n = dsn_fs_list(path.as_bytes(), &mut self.buf);
         let bytes = self.buf.get(..usize::try_from(n).ok()?)?;
         Some(String::from_utf8_lossy(bytes).into_owned())
+    }
+
+    /// The first start under the new name: copies what Manga Shelf remembered, as far
+    /// as it is whole. Progress goes last: once it is here, this is never done again.
+    fn inherit(&mut self) {
+        let whole: [(&str, fn(&[u8]) -> bool); 5] = [
+            ("shelf.idx", |d| shelf::read_index(d).is_some()),
+            ("books.idx", |d| library::read_books_1(d).is_some()),
+            ("order.txt", |d| d.starts_with(b"/") && d.ends_with(b"\n") && core::str::from_utf8(d).is_ok()),
+            ("view.txt", |d| core::str::from_utf8(d).is_ok_and(|t| read_view(t).is_some())),
+            ("progress.bin", |d| Progress::from_bytes(d, true).is_some()),
+        ];
+        for (name, whole) in whole {
+            let data = self.read_all(&shelf::join(&self.old, name));
+            if whole(&data) && self.read_all(&self.own(name)).is_empty() {
+                self.write(name, &data);
+            }
+        }
     }
 
     fn load(&mut self) {
@@ -298,26 +322,103 @@ impl Shelf {
         let n = dsn_fs_app_dir(&mut dir);
         self.home = usize::try_from(n).ok().and_then(|n| dir.get(..n)).map(|d| String::from_utf8_lossy(d).into_owned()).unwrap_or_default();
         self.old = shelf::old_home(&self.home).unwrap_or_default();
-        self.inherit();
+        let mut progress = self.read_all(&self.own("progress.bin"));
+        if progress.is_empty() && !self.old.is_empty() {
+            self.inherit();
+            progress = self.read_all(&self.own("progress.bin"));
+        }
 
-        let path = self.own("progress.bin");
-        let known = self.read(&path).map(Progress::from_bytes);
-        let first_time = known.is_none();
-        self.progress = known.unwrap_or_default();
         self.lib.order = self.read_text("order.txt").map(|t| t.lines().map(String::from).collect()).unwrap_or_default();
-        self.view = self.read_text("view.txt").and_then(|t| read_view(&t)).unwrap_or(View { tab: Tab::Home, page: 0, full: false });
-        let manga = self.read_text("shelf.idx").and_then(|t| shelf::read_index(&t));
-        let books = self.read_text("books.idx").and_then(|t| library::read_books(&t));
-        let (uncounted, whole) = (manga.is_none(), manga.is_some() && books.is_some());
+        self.kept_view = self.read_text("view.txt").unwrap_or_default();
+        if let Some((view, goal)) = read_view(&self.kept_view) {
+            (self.view, self.goal) = (view, goal);
+        }
+        let covers = self.read_all(&self.own("covers.bin"));
+        self.made = Progress::from_bytes(&covers, false).unwrap_or_default();
+        self.stats = Stats::from_bytes(&self.read_all(&self.own("stats.bin"))).unwrap_or_default();
+
+        let manga = shelf::read_index(&self.read_all(&self.own("shelf.idx")));
+        let data = self.read_books();
+        let mut books = library::read_books(&data);
+        let before_0_3 = books.is_none();
+        if let Some(old) = library::read_books_1(&data) {
+            for (book, _) in old.iter().filter(|(_, covered)| *covered) {
+                self.made.set(&book.path, 1);
+            }
+            self.write("covers.bin", &self.made.to_bytes());
+            books = Some(old.into_iter().map(|(book, _)| book).collect());
+        }
+        let progress = Progress::from_bytes(&progress, before_0_3);
+        let (first_time, uncounted, whole) = (progress.is_none(), manga.is_none(), manga.is_some() && books.is_some());
+        self.progress = progress.unwrap_or_default();
         self.lib.manga = manga.unwrap_or_default();
         self.lib.books = books.unwrap_or_default();
+
+        let lately = self.history();
         if !whole {
             self.rescan();
+        } else if before_0_3 {
+            self.lib.sort();
+            self.save_books();
+            self.save();
         }
         if first_time || uncounted {
-            self.check_all();
+            self.check_all(&lately);
+        } else {
+            self.look_up(&lately);
         }
+        self.lib.arrange();
         self.catch_up();
+    }
+
+    /// Reads what CrossPoint has logged since last time. Returns the files read then.
+    fn history(&mut self) -> Vec<String> {
+        let mut seen = BTreeMap::new();
+        let mut changed = false;
+        loop {
+            // From a little before, to see that it is still the same log.
+            let lead = stats::MARK.min(self.stats.read_to as usize);
+            let n = OnCard(stats::LOG).read_at(self.stats.read_to - lead as u32, &mut self.buf);
+            // Nothing there: the log is gone, and what is known stays, or it is a shorter one.
+            self.logged = n > 0 || (lead > 0 && OnCard(stats::LOG).read_at(0, &mut self.buf[..1]) > 0);
+            if !self.logged {
+                break;
+            }
+            if !self.buf.get(..lead).is_some_and(|before| n >= lead && self.stats.continues(before)) {
+                self.stats = Stats::default();
+                continue;
+            }
+            if n == self.buf.len() && !changed {
+                self.say("Reading your history…");
+            }
+            let used = self.stats.take(&self.buf[lead..n], |path| _ = seen.insert(String::from(path), ()));
+            if used == 0 {
+                break;
+            }
+            self.stats.set_mark(&self.buf[(lead + used).saturating_sub(stats::MARK)..lead + used]);
+            changed = true;
+            if n < self.buf.len() {
+                break;
+            }
+        }
+        if changed {
+            self.write("stats.bin", &self.stats.to_bytes());
+        }
+        seen.into_keys().collect()
+    }
+
+    /// Asks how far these files were read. The recent books come with that already, but
+    /// they are only ten: a long evening of chapters is more.
+    fn look_up(&mut self, files: &[String]) {
+        let recent = self.recent_list();
+        let known = shelf::read_recents(&recent);
+        let mut changed = false;
+        for path in files.iter().filter(|p| !known.iter().any(|r| r.path == p.as_str())) {
+            changed |= self.note(path, dsn_book_progress(path.as_bytes()));
+        }
+        if changed {
+            self.save();
+        }
     }
 
     /// Kept for speed only, so a card that cannot be written to is no error.
@@ -326,65 +427,128 @@ impl Shelf {
         self.write("progress.bin", &self.progress.to_bytes());
     }
 
-    fn save_books(&self) {
-        self.write("books.idx", library::write_books(&self.lib.books).as_bytes());
+    fn save_books(&mut self) {
+        let data = library::write_books(&mut self.lib.books);
+        self.write("books.idx", data.as_bytes());
     }
 
     fn write(&self, name: &str, data: &[u8]) {
         dsn_fs_write(self.own(name).as_bytes(), data);
     }
 
-    fn save_view(&self) {
+    /// When the app is left, or a setting changes; and only if it is not the same.
+    fn save_view(&mut self) {
         let tab = TABS.iter().position(|(_, tab)| *tab == self.view.tab).unwrap_or(0);
-        let line = number(tab) + " " + &number(self.view.page) + if self.view.full { " 1" } else { " 0" };
-        self.write("view.txt", line.as_bytes());
+        let full = if self.view.full { " 1 " } else { " 0 " };
+        let line = number(tab) + " " + &number(self.view.page) + full + &number(self.goal as usize);
+        if line != self.kept_view {
+            self.write("view.txt", line.as_bytes());
+            self.kept_view = line;
+        }
     }
 
+    /// Looks through the whole card, but reads only books that are new or changed.
     fn rescan(&mut self) {
         self.say("Looking for books and manga on the card…");
         let old = core::mem::take(&mut self.lib.manga);
-        let (mut manga, paths) = shelf::scan(|path| self.list(path));
+        let (mut manga, paths) = shelf::scan(|path| if path == self.home { None } else { self.list(path) });
         for s in &mut manga {
-            // What was read stays; each file is asked for again when its series opens.
-            s.read = old.iter().find(|o| o.path == s.path).map_or(0, |o| o.read.min(s.files));
+            if let Some(o) = old.iter().find(|o| o.path == s.path) {
+                s.read = o.read.min(s.files);
+                // Asked again when it opens: CrossPoint logs nothing while its clock is not set.
+            }
         }
         self.lib.manga = manga;
 
-        let mut old: BTreeMap<String, Book> = core::mem::take(&mut self.lib.books).into_iter().map(|b| (b.path.clone(), b)).collect();
-        for (at, path) in paths.iter().enumerate() {
-            self.say_step("Reading your books…", at, paths.len());
-            self.progress.set(path, dsn_book_progress(path.as_bytes()));
-            let known = old.remove(path).filter(|b| epub::same_size(&mut OnCard(path), b.size));
-            self.lib.books.push(known.unwrap_or_else(|| read_book(path)));
+        let mut old = core::mem::take(&mut self.lib.books);
+        let sizes: BTreeMap<&str, u32> = shelf::map_of(old.iter().map(|b| (b.path.as_str(), b.size)));
+        let fresh = paths.iter().filter(|p| !sizes.contains_key(p.as_str())).count();
+        let mut changed: Vec<Book> = Vec::new();
+        for path in &paths {
+            let same = sizes.get(path.as_str()).is_some_and(|&size| epub::same_size(&mut OnCard(path), size));
+            if !same || !self.logged {
+                self.progress.set(path, dsn_book_progress(path.as_bytes()));
+            }
+            if !same {
+                self.say_step("Reading your books…", changed.len() + 1, fresh);
+                changed.push(read_book(path));
+            }
         }
         self.covers.clear();
+        if changed.is_empty() && old.len() == paths.len() && !old.is_empty() {
+            self.lib.books = old; // as it was, blurbs and order too
+        } else {
+            let data = self.read_all(&self.own("books.idx"));
+            let mut keep: BTreeMap<&str, ()> = shelf::map_of(paths.iter().map(|p| (p.as_str(), ())));
+            for book in &changed {
+                keep.remove(book.path.as_str());
+            }
+            old.retain(|b| keep.contains_key(b.path.as_str()));
+            for b in old.iter_mut().filter(|b| !b.blurb.is_empty()) {
+                let text = data.get(b.blurb.start as usize..b.blurb.end as usize).unwrap_or_default();
+                b.meta.about = String::from_utf8_lossy(text).into_owned();
+            }
+            old.append(&mut changed);
+            self.lib.books = old;
+            self.lib.sort();
+            self.save_books();
+        }
+        library::by_name(&mut self.lib.manga, |s| (s.name(), &s.path));
+        self.lib.arrange();
         self.save();
-        self.save_books();
     }
 
-    /// What was read before the app came, or before its list of series was lost.
-    fn check_all(&mut self) {
+    /// What was read before the app came, or before its list of series was lost. `lately`
+    /// is what the log says was read.
+    fn check_all(&mut self, lately: &[String]) {
+        // CrossPoint makes a folder for each manga file it opens. Once as many files have
+        // progress, no other can have any: on most cards that saves asking for thousands.
+        let caches = self.list("/.crosspoint").map(|l| l.lines().filter(|n| n.starts_with("xtc_")).count());
+        let limit = caches.filter(|&n| n > 0).unwrap_or(usize::MAX);
+        let recent = self.recent_list();
+        let first = shelf::read_recents(&recent).iter().map(|r| String::from(r.path)).collect::<Vec<_>>();
+        let mut asked = BTreeMap::new();
+        let mut opened = 0;
+        for path in first.iter().chain(lately) {
+            if asked.insert(path.as_str(), ()).is_none() {
+                let percent = dsn_book_progress(path.as_bytes());
+                self.progress.set(path, percent);
+                opened += (percent >= 0 && is_manga(file_name(path))) as usize;
+            }
+        }
         let mut done = 0;
-        let all = self.lib.manga.iter().map(|s| s.files as usize).sum();
+        let all: usize = self.lib.manga.iter().map(|s| s.files as usize).sum();
         for at in 0..self.lib.manga.len() {
             let path = self.lib.manga[at].path.clone();
             let listing = self.list(&path).unwrap_or_default();
             let files: Vec<String> = shelf::read_listing(&listing).manga.iter().map(|f| shelf::join(&path, f)).collect();
-            if done == 0 || done / 500 != (done + files.len()) / 500 {
+            if opened < limit && (done == 0 || done / 1000 != (done + files.len()) / 1000) {
                 self.say(&(String::from("Checking what you have read… ") + &number(done) + "/" + &number(all)));
             }
             done += files.len();
-            self.check(at, &files);
+            for file in files.iter().filter(|f| !asked.contains_key(f.as_str())) {
+                if opened >= limit {
+                    break;
+                }
+                let percent = dsn_book_progress(file.as_bytes());
+                self.progress.set(file, percent);
+                opened += (percent >= 0) as usize;
+            }
+            self.count(at, &files);
         }
         self.save();
+    }
+
+    fn recent_list(&mut self) -> String {
+        let n = dsn_recents(&mut self.buf);
+        let bytes = usize::try_from(n).ok().and_then(|n| self.buf.get(..n)).unwrap_or_default();
+        String::from_utf8_lossy(bytes).into_owned()
     }
 
     /// Takes in what was read since last time: the firmware's recent books come
     /// with their progress.
     fn catch_up(&mut self) {
-        let n = dsn_recents(&mut self.buf);
-        let Some(bytes) = usize::try_from(n).ok().and_then(|n| self.buf.get(..n)) else { return };
-        let list = String::from_utf8_lossy(bytes).into_owned();
+        let list = self.recent_list();
         self.recents = shelf::read_recents(&list)
             .iter()
             .map(|b| Recent { path: b.path.into(), title: b.title.into(), author: b.author.into(), percent: b.percent })
@@ -401,6 +565,17 @@ impl Shelf {
             self.write("order.txt", (self.lib.order.join("\n") + "\n").as_bytes());
             if matches!(self.view.tab, Tab::Home | Tab::Recent) {
                 self.view.page = 0; // what was just read is there now
+            }
+        }
+        self.blurb.clear();
+        if let Some(book) = self.recents.first().and_then(|r| self.lib.book(&r.path)) {
+            let mut text = vec![0; book.blurb.len().min(shelf::TEXT_MAX)];
+            if !text.is_empty() {
+                let n = OnCard(&self.own("books.idx")).read_at(book.blurb.start, &mut text);
+                self.blurb = String::from_utf8_lossy(&text[..n]).into_owned();
+                if n < text.len() {
+                    self.write("books.idx", b""); // cut off: made again at the next start
+                }
             }
         }
     }
@@ -472,13 +647,13 @@ impl Shelf {
                 self.manga_cover(key)
             } else {
                 let book = self.lib.books.iter().position(|b| b.path == *key);
-                let quick = book.is_none_or(|at| self.lib.books[at].covered);
+                let quick = book.is_none() || self.made.get(key) > 0;
                 if !quick && !slow {
                     waiting = true;
                     continue;
                 }
-                if let (false, Some(at)) = (quick, book) {
-                    self.lib.books[at].covered = true;
+                if !quick {
+                    self.made.set(key, 1);
                     made = true;
                 }
                 self.book_cover(key)
@@ -486,7 +661,7 @@ impl Shelf {
             self.covers.insert(key.clone(), data);
         }
         if made {
-            self.save_books();
+            self.write("covers.bin", &self.made.to_bytes());
         }
         waiting
     }
@@ -521,19 +696,21 @@ impl Shelf {
 
 fn read_book(path: &str) -> Book {
     let mut file = OnCard(path);
-    let size = epub::size(&mut file);
-    let known = file_name(path).to_ascii_lowercase().ends_with(".epub").then(|| epub::read(&mut file, size)).flatten();
+    let end = epub::end(&mut file);
+    let known = file_name(path).to_ascii_lowercase().ends_with(".epub").then(|| epub::read(&mut file, &end)).flatten();
     let mut meta: Meta = known.unwrap_or_default();
     if meta.title.is_empty() {
         meta.title = library::title_from(path).into();
     }
-    Book { path: path.into(), size, covered: false, meta }
+    Book { path: path.into(), size: end.size, meta, blurb: 0..0 }
 }
 
-fn read_view(line: &str) -> Option<View> {
+/// Tab, page, covers over the full screen, and since 0.3 the daily goal.
+fn read_view(line: &str) -> Option<(View, u32)> {
     let mut fields = line.trim().split(' ').map(|f| f.parse::<usize>().ok());
     let tab = TABS.get(fields.next()??)?.1;
-    Some(View { tab, page: fields.next()??, full: fields.next()?? == 1 })
+    let view = View { tab, page: fields.next()??, full: fields.next()?? == 1 };
+    Some((view, fields.next().flatten().unwrap_or(0).min(24 * 60) as u32))
 }
 
 // ---- the home screen ----
@@ -588,12 +765,21 @@ impl Shelf {
         }
     }
 
+    /// The files whose covers these entries show.
+    fn faces(&self, entries: &Entries, which: core::ops::Range<usize>) -> Vec<String> {
+        match entries {
+            Entries::Items(items) => items[which].iter().map(|item| self.face(item)).collect(),
+            Entries::Files => self.recents[which].iter().map(|r| Self::face_of_file(&r.path)).collect(),
+        }
+    }
+
     /// The home screen. Returns when the reader leaves the app.
     fn browse(&mut self) {
         let mut entries = self.entries();
         let mut focus = Act::Entry(self.view.page * self.grid().per_page());
         let mut drawn: Option<(View, Act)> = None;
         let mut spots = Spots::new();
+        let mut keep_view = false;
         loop {
             let grid = self.grid();
             let count = match &entries {
@@ -606,10 +792,7 @@ impl Shelf {
             // Only when something changed: each refresh is a flash on the paper.
             if drawn.as_ref() != Some(&(self.view.clone(), focus)) {
                 let shown = self.view.page * per..count.min((self.view.page + 1) * per);
-                let mut keys: Vec<String> = match &entries {
-                    Entries::Items(items) => items[shown.clone()].iter().map(|item| self.face(item)).collect(),
-                    Entries::Files => self.recents[shown.clone()].iter().map(|r| Self::face_of_file(&r.path)).collect(),
-                };
+                let mut keys = self.faces(&entries, shown.clone());
                 if !self.view.full {
                     keys.extend(self.recents.first().map(|r| Self::face_of_file(&r.path)));
                 }
@@ -618,8 +801,15 @@ impl Shelf {
                     self.draw(&grid, &entries, shown.clone(), pages, focus);
                     self.fetch(&keys, true);
                 }
-                spots = self.draw(&grid, &entries, shown, pages, focus);
+                spots = self.draw(&grid, &entries, shown.clone(), pages, focus);
                 drawn = Some((self.view.clone(), focus));
+                if keep_view {
+                    self.save_view(); // the reader may be switched off from here
+                    keep_view = false;
+                }
+                // While this page is being looked at: the covers of the next one.
+                keys.extend(self.faces(&entries, shown.end..count.min(shown.end + per)));
+                self.fetch(&keys, false);
             }
 
             let event = dsn_wait_event();
@@ -673,7 +863,7 @@ impl Shelf {
                 Some(Act::Tab(tab)) if tab != self.view.tab => {
                     (self.view.tab, self.view.page) = (tab, 0);
                     entries = self.entries();
-                    self.save_view();
+                    keep_view = true;
                 }
                 Some(Act::Search) => {
                     let mut typed = [0; 100];
@@ -718,7 +908,7 @@ impl Shelf {
                     let first = self.view.page * per;
                     self.view.full = !self.view.full;
                     self.view.page = first / self.grid().per_page();
-                    self.save_view();
+                    keep_view = true;
                 }
                 _ => {}
             }
@@ -779,7 +969,7 @@ impl Shelf {
             dsn_fill(bx + 3, by + 3, 18 * full / 100, 6, DSN_BLACK);
         }
         let status = |s: &str| {
-            text(rect(x, 8, w - 120, self.small), s, DSN_FONT_SMALL, DSN_ALIGN_LEFT, 1, 0);
+            text(rect(x, 8, w - 100, self.small), s, DSN_FONT_SMALL, DSN_ALIGN_LEFT, 1, 0);
             dsn_line(x, 10 + self.small, right, 10 + self.small, 1, DSN_BLACK);
         };
         let top = 14 + self.small;
@@ -793,7 +983,10 @@ impl Shelf {
             text(rect(x, top + self.body, w, 2 * self.small), &count, DSN_FONT_SMALL, DSN_ALIGN_LEFT, 2, 0);
             return;
         };
-        status(if book.percent >= 100 { "Finished" } else { "Reading" });
+        match self.stats_line(w - 100) {
+            Some(line) => status(&line),
+            None => status(if book.percent >= 100 { "Finished" } else { "Reading" }),
+        }
         let (title, by, about) = self.about(book);
         self.art(GUTTER, 10, &Self::face_of_file(&book.path), &title);
 
@@ -834,7 +1027,7 @@ impl Shelf {
                     let gap = if by.is_empty() { "" } else { ", " };
                     by = by + gap + &meta.series + if meta.index.is_empty() { "" } else { " " } + &meta.index;
                 }
-                (meta.title.clone(), by, meta.about.clone())
+                (meta.title.clone(), by, self.blurb.clone())
             }
             None => (book.title.clone(), book.author.clone(), String::new()),
         }
@@ -953,15 +1146,14 @@ impl Shelf {
         spots.push((size, Act::Size));
     }
 
-    /// The menu over the bottom left corner.
-    fn menu(&mut self) {
-        let row = self.small + 24;
-        let all = rect(GUTTER, self.h - FOOT_H - row * MENU.len() as i32 - 4, 220, row * MENU.len() as i32);
+    /// Lets one of these lines be chosen, over what is on the screen.
+    fn pick(&self, all: Rect, labels: &[&str]) -> Option<usize> {
+        let row = all.h / labels.len() as i32;
         let mut focus = 0;
-        let chosen = loop {
+        loop {
             blank(all);
             frame(all, 2, 8);
-            for (i, label) in MENU.iter().enumerate() {
+            for (i, label) in labels.iter().enumerate() {
                 let r = rect(all.x, all.y + i as i32 * row, all.w, row);
                 if i > 0 {
                     dsn_line(r.x + 12, r.y, r.x + r.w - 12, r.y, 1, DSN_LIGHT_GRAY);
@@ -974,22 +1166,28 @@ impl Shelf {
             dsn_refresh();
             let event = dsn_wait_event();
             match ev_type(event) {
-                DSN_EV_NEXT if !self.touch => focus = (focus + 1) % MENU.len(),
-                DSN_EV_PREV if !self.touch => focus = (focus + MENU.len() - 1) % MENU.len(),
-                DSN_EV_CONFIRM if !self.touch => break Some(focus),
+                DSN_EV_NEXT if !self.touch => focus = (focus + 1) % labels.len(),
+                DSN_EV_PREV if !self.touch => focus = (focus + labels.len() - 1) % labels.len(),
+                DSN_EV_CONFIRM if !self.touch => return Some(focus),
                 DSN_EV_TAP => {
                     let (x, y) = (ev_x(event) - all.x, ev_y(event) - all.y);
-                    break (x >= 0 && x < all.w && y >= 0 && y < all.h).then_some((y / row) as usize);
+                    return (x >= 0 && x < all.w && y >= 0 && y < row * labels.len() as i32).then_some((y / row) as usize);
                 }
-                _ => break None,
+                _ => return None,
             }
-        };
-        let place = match chosen {
-            Some(0) => DSN_HOME_FILES,
-            Some(1) => DSN_HOME_LIBRARY,
-            Some(2) => DSN_HOME_PLUGINS,
-            Some(3) => DSN_HOME_TRANSFER,
-            Some(4) => {
+        }
+    }
+
+    /// The menu over the bottom left corner.
+    fn menu(&mut self) {
+        let h = (self.small + 24) * MENU.len() as i32;
+        let place = match self.pick(rect(GUTTER, self.h - FOOT_H - h - 4, 220, h), &MENU) {
+            Some(0) => return self.stats_screen(),
+            Some(1) => DSN_HOME_FILES,
+            Some(2) => DSN_HOME_LIBRARY,
+            Some(3) => DSN_HOME_PLUGINS,
+            Some(4) => DSN_HOME_TRANSFER,
+            Some(5) => {
                 self.rescan();
                 self.catch_up();
                 self.view.page = 0;
@@ -1014,11 +1212,12 @@ impl Shelf {
                 let path = self.lib.manga[*at].path.clone();
                 let listing = self.list(&path).unwrap_or_default();
                 let mut files = shelf::read_listing(&listing).manga;
-                files.sort_by(|a, b| shelf::file_cmp(a, b));
+                shelf::sort_by(&mut files, |a, b| shelf::file_cmp(a, b));
                 if files.is_empty() {
                     self.say("These chapters are not on the card any more.");
                     dsn_wait_event();
                     self.lib.manga.remove(*at);
+                    self.lib.arrange();
                     self.save();
                     return;
                 }
@@ -1058,14 +1257,7 @@ impl Shelf {
             let mark = if self.touch { next } else { focus };
             if drawn != Some((page, focus)) {
                 dsn_clear();
-                let room = self.page_mark(head, page, pages);
-                // The back arrow: three strokes, a line of text tall.
-                let (ax, mid) = (GUTTER + 4, head / 2);
-                dsn_line(ax, mid, ax + 24, mid, 3, DSN_BLACK);
-                dsn_line(ax, mid, ax + 10, mid - 10, 3, DSN_BLACK);
-                dsn_line(ax, mid, ax + 10, mid + 10, 3, DSN_BLACK);
-                text(rect(ax + 36, 0, room - ax - 36, head), name, DSN_FONT_BODY, DSN_ALIGN_LEFT, 1, DSN_TEXT_BOLD);
-                dsn_line(0, head, self.w, head, 1, DSN_BLACK);
+                self.top_bar(name, head, page, pages);
                 for (row, i) in (page * per..full.len().min((page + 1) * per)).enumerate() {
                     let y = head + 4 + row as i32 * row_h;
                     if i == mark {
@@ -1114,6 +1306,18 @@ impl Shelf {
         dsn_back_button(0, 0, 0, 0);
     }
 
+    /// The back arrow, a title, and which page this is.
+    fn top_bar(&self, title: &str, h: i32, page: usize, pages: usize) {
+        let room = self.page_mark(h, page, pages);
+        // Three strokes, a line of text tall.
+        let (ax, mid) = (GUTTER + 4, h / 2);
+        dsn_line(ax, mid, ax + 24, mid, 3, DSN_BLACK);
+        dsn_line(ax, mid, ax + 10, mid - 10, 3, DSN_BLACK);
+        dsn_line(ax, mid, ax + 10, mid + 10, 3, DSN_BLACK);
+        text(rect(ax + 36, 0, room - ax - 36, h), title, DSN_FONT_BODY, DSN_ALIGN_LEFT, 1, DSN_TEXT_BOLD);
+        dsn_line(0, h, self.w, h, 1, DSN_BLACK);
+    }
+
     /// `2/5` at the right of the top bar. Returns where the room before it ends.
     fn page_mark(&self, h: i32, page: usize, pages: usize) -> i32 {
         if pages < 2 {
@@ -1128,11 +1332,15 @@ impl Shelf {
     /// Asks the firmware how far each file of a manga series was read. After that the
     /// recent books keep it up to date.
     fn check(&mut self, at: usize, files: &[String]) {
-        let mut read = 0;
         for path in files {
             self.progress.set(path, dsn_book_progress(path.as_bytes()));
-            read += (self.progress.get(path) == 100) as u16;
         }
+        self.count(at, files);
+    }
+
+    /// Counts a series' read files, going by what is known of each.
+    fn count(&mut self, at: usize, files: &[String]) {
+        let read = files.iter().filter(|path| self.progress.get(path) == 100).count().min(u16::MAX as usize) as u16;
         let s = &mut self.lib.manga[at];
         (s.files, s.read, s.checked) = (files.len().min(u16::MAX as usize) as u16, read, true);
     }

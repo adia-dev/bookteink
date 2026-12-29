@@ -1,6 +1,6 @@
 [package]
 name = "bookteink"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 description = "A bookshelf for CrossPoint e-readers: books and manga with covers, by series"

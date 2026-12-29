@@ -29,6 +29,8 @@ for KOReader, but not affiliated with it.
   `12/73` means 12 read, and a ribbon means all of it. It opens where you left off.
 - Reads title, author, series and description from EPUB files. TXT and MD files show their name.
 - Fills the screen with covers when you tap the squares at the bottom right.
+- Shows your **reading stats**: today, this week, your streak, a calendar, weeks and months, and
+  the titles you spent most time on.
 - Can replace CrossPoint's home screen. Files, Library, Plugins, File Transfer and Settings are
   in the menu at the bottom left.
 - Only reads your books. What it remembers goes into its own folder.
@@ -50,7 +52,7 @@ for KOReader, but not affiliated with it.
    choose a successful one, and download `firmware-x4pro.bin` under Artifacts. Install it as
    [CrossPoint's instructions](https://github.com/crosspoint-reader/crosspoint-reader#install-firmware)
    describe for a specific version.
-2. **Download `bookteink-0.2.0.zip`** from the
+2. **Download `bookteink-0.3.0.zip`** from the
    [releases](https://github.com/adia-dev/bookteink/releases) and unzip it.
 3. **Copy the `bookteink` folder** into a folder named `plugins` at the top of the memory card.
 4. On the reader, set **Settings → Connectivity → Plugins** to Enabled.
@@ -76,6 +78,28 @@ brings you back to its series. For CrossPoint's own home, hold the top left corn
 ### Remove it
 
 Set Home Launcher back to the default and delete `/plugins/bookteink` from the card.
+
+## Reading stats
+
+![Three stats screens: a calendar with darker days for more reading, bars for weeks and months, and the titles read most](docs/stats.png)
+
+Choose **Reading Stats** in the menu at the bottom left.
+
+- **Calendar**: the longer you read, the darker the day. Tap a day for its books and manga.
+  Swipe to change the month.
+- **Trend**: the last 12 weeks and 12 months.
+- **Titles**: what you spent most time on. The chapters of a manga count as one title.
+- **Daily goal**: tap the line below the totals. Without a goal, dark means 45 minutes or more.
+
+The times come from a log that CrossPoint keeps by itself, in release 2.1.0 and in development
+builds, for EPUB, TXT, MD, XTC and XTCH. Bookteink only reads that log, so your stats go back
+as far as it does. The log leaves out:
+
+- pages you turn within 2 seconds, and sittings under 10 seconds;
+- anything read while the reader's clock is not set, as after an empty battery.
+
+A streak counts days with any reading, whatever the goal. A file that you rename or move counts
+as a new title.
 
 ## Folders on the card
 
@@ -120,8 +144,8 @@ little-endian numbers, then 1-bit rows padded to whole bytes, most significant b
 
 **New books are missing.** Choose Refresh in the menu. The card is only searched the first time and when you ask.
 
-**Something I finished is not marked as read.** CrossPoint tells apps about the last 10 books.
-If you read more than that before returning to the shelf, choose Refresh, and for manga open
+**Something I finished is not marked as read.** CrossPoint tells apps about the last 10 books,
+and its log knows the rest, unless the clock was not set. For manga, choose Refresh and open
 the series again. An EPUB counts as read once you go past its last page.
 
 **Titles in Japanese show as boxes.** CrossPoint's own font for menus has no Japanese letters.
@@ -145,12 +169,13 @@ make          # the app, in dist/bookteink
 make test     # unit tests, then the built app on dessen's desktop runner
 ```
 
-`src/lib.rs`, `src/library.rs` and `src/epub.rs` hold everything that needs no screen: finding
-and sorting books, progress, reading EPUBs.
-`src/main.rs` draws and handles touch and keys. `tests/screens.py` runs the app against
+`src/lib.rs`, `src/library.rs`, `src/epub.rs` and `src/stats.rs` hold everything that needs no
+screen: finding and sorting books, progress, reading EPUBs, adding up reading time.
+`src/main.rs` and `src/stats_screen.rs` draw and handle touch and keys. `tests/screens.py` runs the app against
 made-up cards. CrossPoint's fonts are wider than the desktop runner's, so check layouts in
 [CrossPoint's simulator](https://github.com/crosspoint-reader/crosspoint-simulator) as well.
-`tools/demo_card.py` makes the card in the pictures above.
+`tools/demo_card.py` makes the card in the pictures above, and `tools/bench.py` counts what each
+action asks of the card.
 
 ## Credits and licence
 

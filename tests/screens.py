@@ -4,6 +4,7 @@ it draws, opens and remembers. No real books: covers here are plain patterns.
 
     make test        (or: python3 tests/screens.py [name of one test])
 """
+import json
 import os
 import pathlib
 import re
@@ -19,10 +20,14 @@ RUNNER = ROOT / "target/runner/build/dessen"
 APP = ROOT / "dist/bookteink/app.bin"
 COVER = b"MSC1" + struct.pack("<HH", 116, 160) + b"\xaa" * (15 * 160)
 
+NOW = 1_798_545_600  # Tuesday 29 December 2026, noon
+LOG = ".crosspoint/reading_sessions.jsonl"
+
 
 class Card:
     def __init__(self, folder):
         self.root = pathlib.Path(folder)
+        self.now = NOW
         (self.root / ".dessen").mkdir()
         self.opened("")
 
@@ -51,8 +56,17 @@ class Card:
         lines = [f"{path}\t{path.rsplit('/', 1)[1]}\t\t{percent}\n" for path, percent in filter(None, rows)]
         (self.root / ".dessen/shelf.tsv").write_text("".join(lines) or "\n")
 
+    def read(self, *sessions, zone=0):
+        """Adds to CrossPoint's log: (path, title, days ago, minutes, finished)."""
+        log = self.root / LOG
+        log.parent.mkdir(exist_ok=True)
+        with log.open("a") as f:
+            for path, title, ago, minutes, *done in sessions:
+                f.write(json.dumps({"doc": "0" * 32, "start": NOW - ago * 86400, "secs": minutes * 60, "tz": zone, "from": 100,
+                                    "to": 10000 if done else 5000, "title": title, "path": path, "clk": 1}, ensure_ascii=False, separators=(",", ":")) + "\n")
+
     def run(self, keys="", touch=True, screen="480x800", covers=False):
-        env = dict(os.environ, DESSEN_FS_ROOT=str(self.root), DESSEN_SCREEN=screen, DESSEN_PSRAM="1",
+        env = dict(os.environ, DESSEN_FS_ROOT=str(self.root), DESSEN_SCREEN=screen, DESSEN_PSRAM="1", TZ="UTC", DESSEN_NOW=str(self.now),
                    DESSEN_BOARD="touch" if touch else "buttons", DESSEN_SNAPSHOT=str(self.root / "last.png"))
         if covers:
             env["DESSEN_COVERS"] = "1"
@@ -265,7 +279,7 @@ class Screens(unittest.TestCase):
             self.card.series(f"/Mangas/{name}", chapters(name, 1, 3))
         self.assertEqual(self.card.run("ncnc", touch=False).launched(), ["reader /Mangas/B/B 002.xtch"])
         # On from the last tile to the menu, and into it.
-        self.assertEqual(self.card.run("nncc", touch=False).launched(), ["home 0"])
+        self.assertEqual(self.card.run("nncnc", touch=False).launched(), ["home 0"])
         # Up from the first tile: search, then the tabs.
         self.card.run("ppc", touch=False)
         self.shows("A", "B")
@@ -435,10 +449,30 @@ class Books(Screens):
         (old / "app.bin").write_bytes(b"the old app")
         (old / "covers").mkdir()
         (old / "covers/M.x4").write_bytes(COVER)
+        self.as_0_2_wrote(old)
         for name in leave_out:
             (old / name).unlink()
         self.card.opened()  # the firmware no longer lists or knows any of it
         return old
+
+    def as_0_2_wrote(self, folder):
+        """Turns the app's files into those of 0.2: no lengths and sums, blurbs in the lines."""
+        for name in ("stats.bin", "covers.bin"):
+            (folder / name).unlink(missing_ok=True)
+        body = (folder / "shelf.idx").read_text().split("\n", 1)[1]
+        (folder / "shelf.idx").write_text("manga-shelf 1\n" + body)
+        data = (folder / "books.idx").read_bytes()
+        end = data.index(b"\n") + 1
+        at = end + int(data[:end].split()[2])
+        lines = []
+        for line in data[end:at].decode().splitlines():
+            path, size, about, *rest = line.split("\t")
+            lines.append("\t".join([path, size, "1", *rest, data[at:at + int(about)].decode()]) + "\n")
+            at += int(about)
+        (folder / "books.idx").write_text("books 1\n" + "".join(lines))
+        (folder / "progress.bin").write_bytes((folder / "progress.bin").read_bytes()[:-4])
+        if (folder / "view.txt").exists():
+            (folder / "view.txt").write_text((folder / "view.txt").read_text().rsplit(" ", 1)[0])
 
     def state(self, folder):
         return {p.relative_to(folder): (p.stat().st_mtime_ns, p.is_file() and p.read_bytes()) for p in folder.rglob("*")}
@@ -455,8 +489,8 @@ class Books(Screens):
         self.shows("1/3", "1/2")
         self.assertEqual(self.card.last.count("bitmap"), 1)  # the old folder's cover
         self.assertEqual(self.state(old), before)
-        for name in ("progress.bin", "shelf.idx", "books.idx", "order.txt"):
-            self.assertEqual((self.card.root / "app" / name).read_bytes(), (old / name).read_bytes())
+        self.assertEqual((self.card.root / "app/progress.bin").read_bytes()[:-4], (old / "progress.bin").read_bytes())
+        self.assertEqual((self.card.root / "app/order.txt").read_bytes(), (old / "order.txt").read_bytes())
 
     def test_takes_over_only_once(self):
         old = self.from_manga_shelf()
@@ -491,7 +525,7 @@ class Books(Screens):
             before = self.state(old)
             for file in (self.card.root / "app").glob("*"):
                 file.unlink()
-            self.card.run()
+            self.card.run("t60,206;")
             self.shows("Alone", "M", "The Set")
             self.assertEqual(self.card.last.count("bitmap"), 0)
             self.assertEqual(self.state(old), before)
@@ -528,6 +562,18 @@ class Books(Screens):
         self.card.run()
         self.assertEqual((self.card.root / "app/progress.bin").read_bytes(), kept)
 
+    def test_blurbs_cut_off(self):
+        self.library()
+        self.card.opened(("/Books/b.epub", 5))
+        self.card.run()
+        self.shows("What happens next.")
+        file = self.card.root / "app/books.idx"
+        file.write_bytes(file.read_bytes()[:-5])
+        self.card.run()
+        self.shows("The Second", "Alone")
+        self.card.run()
+        self.shows("What happens next.")
+
     def test_long_titles(self):
         self.card.book("/a.epub", "Extraordinary " * 30, "Someone " * 30, "Series " * 30, "1", "Words and " * 90)
         self.card.opened(("/a.epub", 50))
@@ -540,9 +586,137 @@ class Books(Screens):
         self.assertEqual(self.card.run("c", touch=False).launched(), ["reader /Books/deep/c.epub"])
 
 
+class ReadingStats(Screens):
+    def reading(self):
+        self.card.series("/Mangas/Fox", chapters("Fox", 1, 3))
+        self.card.read(("/Books/old.epub", "Old Book", 40, 90, True), ("/Books/a.epub", "Zero Hour", 2, 60), ("/Mangas/Fox/Fox 001.xtch", "Fox 001", 1, 10, True),
+                       ("/Mangas/Fox/Fox 002.xtch", "Fox 002", 0, 15, True), ("/Books/a.epub", "Zero Hour", 0, 10))
+
+    def stats(self, keys=""):
+        self.card.run(MENU)
+        self.open = MENU + self.card.at("Reading Stats")
+        return self.card.run(self.open + keys)
+
+    def then(self, label):
+        """Taps something on the screen that is there now."""
+        self.open += self.card.at(label)
+        return self.card.run(self.open)
+
+    def test_nothing_read_yet(self):
+        self.stats()
+        self.assertTrue(any("Nothing here yet" in t for t in self.card.texts()), self.card.texts())
+        self.card.now = 5  # as after a flat battery
+        self.stats()
+        self.assertTrue(any("clock is not set" in t for t in self.card.texts()), self.card.texts())
+        self.card.run(self.open + "b")
+        self.shows("Home")
+
+    def test_calendar(self):
+        self.reading()
+        self.stats()
+        self.shows("25m", "35m", "3 days", "December 2026, 1h 35m", "29 December: 25m", "Fox, 1 chapter", "15m", "Zero Hour", "10m")
+        self.then("27")
+        self.shows("27 December: 1h 00m", "Zero Hour")
+        self.then("28")
+        self.shows("28 December: 10m", "Fox, 1 chapter")
+        self.then("3")
+        self.shows("3 December: nothing read")
+        for swipe in "vv>":  # November, and no further: nothing was read before
+            self.open += swipe
+            self.card.run(self.open)
+            self.shows("November 2026, 1h 30m", "19 November: 1h 30m", "Old Book, finished")
+        self.card.run(self.open + "^^^")
+        self.shows("December 2026, 1h 35m")
+
+    def test_trend_and_titles(self):
+        self.reading()
+        self.stats()
+        self.then("Trend")
+        self.shows("Last 12 weeks: 3h 05m", "Last 12 months: 3h 05m", "Feb", "Dec", "2h")
+        self.then("Titles")
+        self.shows("3h 05m on 4 days, 3 titles", "Old Book", "Finished", "Zero Hour", "1h 10m", "Fox", "2 chapters finished", "25m")
+
+    def test_goal_and_home_line(self):
+        self.reading()
+        self.card.opened(("/Mangas/Fox/Fox 002.xtch", 100))
+        self.card.run()
+        self.shows("25m today, 3-day streak")
+        self.stats()
+        self.then("Set a daily goal")
+        self.then("30 minutes a day")
+        self.shows("Daily goal 30m")
+        self.card.run()
+        self.shows("25/30m today, 3-day streak")
+        self.card.now += 86400  # not read yet today: the streak still stands
+        self.card.run()
+        self.shows("0/30m today, 3-day streak")
+        self.card.now += 86400
+        self.card.run()
+        self.shows("0/30m today")
+        self.stats()
+        self.shows("0 days", "3 days")
+
+    def test_reads_only_what_is_new(self):
+        self.reading()
+        self.card.run()
+        kept = (self.card.root / "app/stats.bin").read_bytes()
+        self.card.run()
+        self.assertEqual((self.card.root / "app/stats.bin").read_bytes(), kept)
+        self.card.read(("/Books/b.epub", "Newer", 0, 5))
+        self.stats()
+        self.shows("29 December: 30m", "Newer")
+        # Damaged, it is made again; and so it is for another log, longer or shorter.
+        for damage in (b"", b"BKT1", kept[:-1], b"\xff" * 400):
+            (self.card.root / "app/stats.bin").write_bytes(damage)
+            self.stats()
+            self.shows("29 December: 30m", "Newer")
+        (self.card.root / LOG).unlink()
+        self.card.read(("/Books/b.epub", "Alone", 0, 7))
+        self.stats()
+        self.shows("29 December: 7m", "Alone")
+        # A log that is gone takes nothing with it.
+        (self.card.root / LOG).unlink()
+        self.stats()
+        self.shows("29 December: 7m")
+
+    def test_long_and_broken_logs(self):
+        self.reading()
+        with (self.card.root / LOG).open("ab") as f:
+            f.write(b"x" * 600_000 + b"\n\xff\xfe{\n" + b'{"start":1}\n')
+        self.card.read(*[(f"/Books/{n % 400}.epub", f"Book {n % 400}", n % 700, 1) for n in range(6000)])
+        with (self.card.root / LOG).open("ab") as f:
+            f.write(b'{"doc":"half a li')
+        self.stats()
+        self.then("Titles")
+        self.shows("103h on 700 days, 403 titles")
+        self.open += "^"
+        self.card.run(self.open)
+        self.assertTrue(any(t.startswith("2/") for t in self.card.texts()))
+
+    def test_chapters_read_outside_the_app(self):
+        """More than the ten the firmware remembers: the log knows the rest."""
+        self.card.series("/Mangas/Fox", chapters("Fox", 1, 20))
+        self.card.run()
+        progress = [(f"/Mangas/Fox/Fox {n:03}.xtch", 100) for n in range(1, 16)]
+        self.card.opened(*progress[::-1])
+        self.card.read(*[(path, "", 0, 3, True) for path, _ in progress])
+        self.card.run()
+        self.shows("15/20")
+
+    def test_buttons_and_screens(self):
+        self.reading()
+        for screen in ("480x800", "528x792", "800x480", "1448x1072"):
+            for keys, wanted in (("", "Calendar"), ("p", "November 2026, 1h 30m"), ("pn", "December 2026, 1h 35m"), ("c", "Last 12 weeks: 3h 05m"),
+                                 ("cc", "Old Book"), ("ccc", "December 2026, 1h 35m"), ("b", "Home")):
+                self.card.run("ncc" + keys, touch=False, screen=screen)  # past the only series, to the menu
+                self.shows(wanted)
+
+
 # Not twice.
-for name in [n for n in vars(Screens) if n.startswith("test_") and n not in vars(Books)]:
-    setattr(Books, name, None)
+for name in [n for n in vars(Screens) if n.startswith("test_")]:
+    for one in range(2):
+        if name not in vars((Books, ReadingStats)[one]):
+            setattr((Books, ReadingStats)[one], name, None)
 
 
 if __name__ == "__main__":

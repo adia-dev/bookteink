@@ -25,39 +25,44 @@ pub trait ReadAt {
 /// A blurb is shown with one text call, which takes 200 bytes.
 const ABOUT_MAX: usize = 200;
 const CHUNK: usize = 32 * 1024;
+const WINDOW: u32 = 16 * 1024;
 /// The list of a book's files; 1,000 of them take about 100 KB.
 const LIST_MAX: usize = 512 * 1024;
 /// Of the package file only its start is needed: the metadata comes first.
 const PACKAGE_MAX: usize = 192 * 1024;
 
-/// A file's size, found by reading: apps are not told it.
-pub fn size(file: &mut impl ReadAt) -> u32 {
-    let mut buf = vec![0; CHUNK];
-    let (mut low, mut high) = (0u32, CHUNK as u32); // a read at `low` finds something
-    loop {
-        let n = file.read_at(low, &mut buf);
-        if n < CHUNK {
-            return low + n as u32;
-        }
-        low += n as u32;
-        if file.read_at(high, &mut buf[..1]) == 0 {
-            break;
-        }
+/// The end of a file: how long it is, which apps are not told, and its last part.
+#[derive(Default)]
+pub struct End {
+    pub size: u32,
+    start: u32,
+    tail: Vec<u8>,
+}
+
+/// Finds a file's end. Each step opens the file again, so there are few, and the last
+/// one brings the part that says what is in an EPUB.
+pub fn end(file: &mut impl ReadAt) -> End {
+    let mut there = |at| file.read_at(at, &mut [0; 1]) == 1;
+    let (mut low, mut high) = (0u32, 4 * WINDOW);
+    if !there(0) {
+        return End::default();
+    }
+    while there(high) {
         low = high;
         match high.checked_mul(2) {
             Some(next) => high = next,
-            None => return 0, // over 2 GB: no book
+            None => return End::default(), // over 2 GB: no book
         }
     }
-    while high - low > CHUNK as u32 {
+    while high - low > WINDOW {
         let middle = low + (high - low) / 2;
-        if file.read_at(middle, &mut buf[..1]) == 0 {
-            high = middle;
-        } else {
-            low = middle;
-        }
+        if there(middle) { low = middle } else { high = middle }
     }
-    low + file.read_at(low, &mut buf) as u32
+    let start = low.saturating_sub(WINDOW);
+    let mut tail = vec![0; (high - start) as usize];
+    let n = file.read_at(start, &mut tail);
+    tail.truncate(n);
+    End { size: start + n as u32, start, tail }
 }
 
 /// Whether the file still ends where it did.
@@ -65,8 +70,8 @@ pub fn same_size(file: &mut impl ReadAt, size: u32) -> bool {
     size > 0 && file.read_at(size - 1, &mut [0; 2]) == 1
 }
 
-pub fn read(file: &mut impl ReadAt, size: u32) -> Option<Meta> {
-    let list = file_list(file, size)?;
+pub fn read(file: &mut impl ReadAt, end: &End) -> Option<Meta> {
+    let list = file_list(file, end)?;
     let container = unpack(file, find(&list, b"META-INF/container.xml")?, CHUNK)?;
     let container = String::from_utf8_lossy(&container);
     let package = tags(&container).find(|t| t.name == "rootfile")?.get("full-path")?;
@@ -89,13 +94,16 @@ fn read_exact(file: &mut impl ReadAt, offset: u32, len: usize) -> Option<Vec<u8>
     (file.read_at(offset, &mut buf) == len).then_some(buf)
 }
 
-fn file_list(file: &mut impl ReadAt, size: u32) -> Option<Vec<u8>> {
-    let tail = (size as usize).min(4096); // a comment longer than this is unheard of
-    let end = read_exact(file, size - tail as u32, tail)?;
-    let at = end.windows(4).rposition(|w| w == b"PK\x05\x06")?;
-    let (len, offset) = (u32_at(&end, at + 12)?, u32_at(&end, at + 16)?);
-    let fits = len as usize <= LIST_MAX && offset.checked_add(len)? <= size;
-    fits.then(|| read_exact(file, offset, len as usize))?
+fn file_list(file: &mut impl ReadAt, end: &End) -> Option<Vec<u8>> {
+    let at = end.tail.windows(4).rposition(|w| w == b"PK\x05\x06")?;
+    let (len, offset) = (u32_at(&end.tail, at + 12)?, u32_at(&end.tail, at + 16)?);
+    if len as usize > LIST_MAX || offset.checked_add(len)? > end.size {
+        return None;
+    }
+    match offset.checked_sub(end.start) {
+        Some(from) => end.tail.get(from as usize..(from + len) as usize).map(<[u8]>::to_vec),
+        None => read_exact(file, offset, len as usize),
+    }
 }
 
 struct Entry {
@@ -119,14 +127,23 @@ fn find(list: &[u8], name: &[u8]) -> Option<Entry> {
 
 /// The first `limit` bytes of a file in the zip.
 fn unpack(file: &mut impl ReadAt, entry: Entry, limit: usize) -> Option<Vec<u8>> {
-    let head = read_exact(file, entry.offset, 30)?;
-    if !head.starts_with(b"PK\x03\x04") {
+    let packed = entry.packed.min(limit);
+    // Its own header comes first; how long that is, only it says. One read is nearly always enough.
+    let mut data = vec![0; packed + 512];
+    let n = file.read_at(entry.offset, &mut data);
+    data.truncate(n);
+    if !data.starts_with(b"PK\x03\x04") {
         return None;
     }
-    let skip = 30 + u16_at(&head, 26)? + u16_at(&head, 28)?;
-    let mut data = vec![0; entry.packed.min(limit)];
-    let n = file.read_at(entry.offset.checked_add(skip as u32)?, &mut data);
-    data.truncate(n);
+    let skip = 30 + u16_at(&data, 26)? + u16_at(&data, 28)?;
+    if skip > 512 {
+        data = vec![0; packed];
+        let n = file.read_at(entry.offset.checked_add(skip as u32)?, &mut data);
+        data.truncate(n);
+    } else {
+        data.drain(..skip.min(n));
+        data.truncate(packed);
+    }
     match entry.method {
         0 => Some(data),
         // Cut short, by the limit or by damage, what came out so far still counts.
@@ -384,9 +401,9 @@ mod tests {
     fn meta(package: &str) -> Meta {
         let data = book(package);
         let mut file = data.as_slice();
-        let size = size(&mut file);
-        assert_eq!(size as usize, data.len());
-        read(&mut file, size).unwrap()
+        let end = end(&mut file);
+        assert_eq!(end.size as usize, data.len());
+        read(&mut file, &end).unwrap()
     }
 
     #[test]
@@ -422,9 +439,9 @@ mod tests {
 
     #[test]
     fn sizes() {
-        for len in [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 3 * CHUNK, 1_000_003] {
+        for len in [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 2 * CHUNK, 2 * CHUNK + 1, 3 * CHUNK, 1_000_003] {
             let data = vec![7u8; len];
-            assert_eq!(size(&mut data.as_slice()) as usize, len);
+            assert_eq!(end(&mut data.as_slice()).size as usize, len);
             assert_eq!(same_size(&mut data.as_slice(), len as u32), len > 0);
             assert!(!same_size(&mut data.as_slice(), len as u32 + 1));
         }
@@ -437,16 +454,17 @@ mod tests {
         let whole = book("<package><metadata><dc:title>T&amp;</dc:title><meta name=\"calibre:series\" content='S'/></metadata></package>");
         for end in 0..whole.len() {
             let part = &whole[..end];
-            read(&mut &*part, size(&mut &*part));
+            read(&mut &*part, &super::end(&mut &*part));
         }
         for at in 0..whole.len() {
             for value in [0, 0x7f, 0xff, whole[at] ^ 1] {
                 let mut bad = whole.clone();
                 bad[at] = value;
-                read(&mut bad.as_slice(), bad.len() as u32);
+                let end = end(&mut bad.as_slice());
+                read(&mut bad.as_slice(), &end);
             }
         }
-        assert_eq!(read(&mut b"".as_slice(), 0), None);
+        assert_eq!(read(&mut b"".as_slice(), &End::default()), None);
         for xml in ["<", "<>", "</", "<a", "<!--", "<meta name=", "<meta name='x", "<dc:title><![CDATA[x", "<é a=\"é\">", "&#xffffffff;", "<title>&#0;&é;</title>"] {
             meta(xml);
         }
