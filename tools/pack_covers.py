@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Copies every series' .cover.x4 from mangaproc's output into the app's covers folder,
+"""Copies every series' .cover.x4 from a manga folder into the app's covers folder,
 for a card whose series folders were copied before they had one.
 
-    pack_covers.py <output folder> <app folder>/covers
+    pack_covers.py <manga folder> <app folder>/covers
 """
 import pathlib
 import shutil

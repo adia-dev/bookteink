@@ -362,7 +362,7 @@ pub fn read_recents(text: &str) -> Vec<Recent<'_>> {
 
 // ---- covers ----
 
-/// A cover as mangaproc writes it: `MSC1`, width, height (u16, little-endian),
+/// A `.cover.x4` file: `MSC1`, width, height (u16, little-endian),
 /// then 1-bit rows, most significant bit first, 1 = black.
 pub struct Cover<'a> {
     pub width: i32,

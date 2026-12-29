@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""A stand-in card for the desktop runner: the same folders, names and covers as a real
-mangaproc output, with empty chapter files.
+"""A stand-in card for the desktop runner: the same names and covers as a real
+folder of series, with empty chapter files.
 
-    mirror_card.py <output folder> <new folder> [read chapters per series, e.g. "Berserk=12"]...
+    mirror_card.py <manga folder> <new folder> [read chapters per series, e.g. "Berserk=12"]...
 """
 import pathlib
 import shutil
@@ -11,7 +11,7 @@ import sys
 source, target = map(pathlib.Path, sys.argv[1:3])
 read = dict(arg.rsplit("=", 1) for arg in sys.argv[3:])
 rows = []
-for folder in sorted(p for p in (source / "mangas").iterdir() if p.is_dir()):
+for folder in sorted(p for p in source.iterdir() if p.is_dir()):
     out = target / "Mangas" / folder.name
     out.mkdir(parents=True)
     names = sorted(p.name for p in folder.iterdir() if p.suffix in (".xtc", ".xtch"))
