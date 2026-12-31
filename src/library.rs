@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use crate::{Progress, Series, epub::Meta, file_name, map_of, natural_cmp, parent, push_number, seal, sort_by, unseal};
+use crate::{Progress, Series, epub::Meta, file_name, folder_of, map_of, natural_cmp, push_number, seal, sort_by, unseal};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Book {
@@ -26,6 +26,9 @@ pub fn title_from(path: &str) -> &str {
 
 /// Small letters without accents, to sort and search by: the reader's keyboard has none.
 pub fn fold(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
     let mut out = String::with_capacity(text.len());
     for c in text.chars().flat_map(char::to_lowercase) {
         let plain = match c {
@@ -54,6 +57,10 @@ pub fn fold(text: &str) -> String {
         out.push(plain);
     }
     out
+}
+
+fn lower(text: &str) -> String {
+    if text.is_ascii() { text.to_ascii_lowercase() } else { text.to_lowercase() }
 }
 
 const HEAD: &str = "books 2";
@@ -189,8 +196,27 @@ pub struct Library {
     pub books: Vec<Book>,
     /// Folders of manga and paths of books, last read first.
     pub order: Vec<String>,
+    /// On the Books tab, the books of a series are one tile.
+    pub bundle: bool,
     /// Every tile of the Home tab by name, made by `arrange`.
     tiles: Vec<Item>,
+}
+
+/// How the Series, Books and Manga tabs are sorted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sort {
+    Title,
+    Author,
+    LastRead,
+}
+
+/// The name an author is sorted by: `Orla Fenwick` and `Fenwick, Orla` are both under F.
+fn surname(author: &str) -> String {
+    let first = author.split([';', '&']).next().unwrap_or(author).trim();
+    match first.rsplit_once(' ') {
+        Some((rest, last)) if !first.contains(',') => String::from(last) + " " + rest,
+        _ => first.into(),
+    }
 }
 
 /// How many last read titles are remembered. After them, by name.
@@ -240,7 +266,7 @@ impl Library {
         for (at, book) in self.books.iter().enumerate() {
             match book.meta.series.as_str() {
                 "" => single.push(Item::Book(at)),
-                name => by_name.entry(name.to_lowercase()).or_default().push(at),
+                name => by_name.entry(lower(name)).or_default().push(at),
             }
         }
         let alone = |books: &Vec<usize>| books.len() == 1;
@@ -266,33 +292,74 @@ impl Library {
         (sets, single)
     }
 
+    /// Who wrote it; nobody is known for manga.
+    pub fn author(&self, item: &Item) -> &str {
+        match item {
+            Item::Manga(_) => "",
+            Item::Book(at) => &self.books[*at].meta.author,
+            Item::Set(books) => &self.books[books[0]].meta.author,
+        }
+    }
+
+    /// The letter a tile is found under: `#` for all that is none.
+    pub fn letter(&self, item: &Item, sort: Sort) -> char {
+        let name = match sort {
+            Sort::Author => surname(self.author(item)),
+            _ => self.name(item).into(),
+        };
+        match fold(&name).chars().next() {
+            Some(c) if c.is_alphabetic() => c.to_uppercase().next().unwrap_or(c),
+            _ => '#',
+        }
+    }
+
+    /// A tab's tiles as they were asked for.
+    pub fn sorted(&self, tab: Tab, query: &str, sort: Sort) -> Vec<Item> {
+        let items = self.items(tab, query);
+        match (tab, sort) {
+            (Tab::Series | Tab::Books | Tab::Manga, Sort::LastRead) => self.lately(items),
+            (Tab::Series | Tab::Books, Sort::Author) => {
+                // Those without an author last; all in the order of their names already.
+                let key = |item: &Item| (self.author(item).is_empty(), sort_key(&surname(self.author(item))));
+                let mut keyed: Vec<_> = items.into_iter().map(|item| (key(&item), item)).collect();
+                sort_by(&mut keyed, |a, b| a.0.cmp(&b.0));
+                keyed.into_iter().map(|(_, item)| item).collect()
+            }
+            _ => items,
+        }
+    }
+
+    /// Last read first, and the rest as it was.
+    fn lately(&self, items: Vec<Item>) -> Vec<Item> {
+        let place: BTreeMap<&str, usize> = map_of(self.order.iter().enumerate().map(|(at, path)| (path.as_str(), at)));
+        let find = |path: &str| place.get(path).copied();
+        let mut lately = Vec::new();
+        let mut rest = Vec::with_capacity(items.len());
+        for item in items {
+            let at = match &item {
+                Item::Manga(at) => find(&self.manga[*at].path),
+                Item::Book(at) => find(&self.books[*at].path),
+                Item::Set(books) => books.iter().filter_map(|&at| find(&self.books[at].path)).min(),
+            };
+            match at {
+                Some(at) => lately.push((at, item)),
+                None => rest.push(item),
+            }
+        }
+        sort_by(&mut lately, |a, b| a.0.cmp(&b.0));
+        lately.into_iter().map(|(_, item)| item).chain(rest).collect()
+    }
+
     /// A tab's tiles in order. `Recent` has none here: it lists files, not titles.
     pub fn items(&self, tab: Tab, query: &str) -> Vec<Item> {
         let stacks = || self.tiles.iter().filter(|item| !matches!(item, Item::Book(_))).cloned();
         match tab {
             Tab::Recent => Vec::new(),
             Tab::Manga => (0..self.manga.len()).map(Item::Manga).collect(),
+            Tab::Books if self.bundle => self.tiles.iter().filter(|item| !matches!(item, Item::Manga(_))).cloned().collect(),
             Tab::Books => (0..self.books.len()).map(Item::Book).collect(),
             Tab::Series => stacks().collect(),
-            Tab::Home => {
-                let place: BTreeMap<&str, usize> = map_of(self.order.iter().enumerate().map(|(at, path)| (path.as_str(), at)));
-                let find = |path: &str| place.get(path).copied();
-                let mut lately = Vec::new();
-                let mut rest = Vec::with_capacity(self.tiles.len());
-                for item in &self.tiles {
-                    let at = match item {
-                        Item::Manga(at) => find(&self.manga[*at].path),
-                        Item::Book(at) => find(&self.books[*at].path),
-                        Item::Set(books) => books.iter().filter_map(|&at| find(&self.books[at].path)).min(),
-                    };
-                    match at {
-                        Some(at) => lately.push((at, item.clone())),
-                        None => rest.push(item.clone()),
-                    }
-                }
-                sort_by(&mut lately, |a, b| a.0.cmp(&b.0));
-                lately.into_iter().map(|(_, item)| item).chain(rest).collect()
-            }
+            Tab::Home => self.lately(self.tiles.clone()),
             Tab::Search => {
                 let query = fold(query.trim());
                 let hit = |text: &str| fold(text).contains(&query);
@@ -311,16 +378,18 @@ impl Library {
     /// Puts what the firmware says was read, newest first, before what was known.
     /// Whether that changed anything.
     pub fn read_lately<'a>(&mut self, paths: impl Iterator<Item = &'a str>) -> bool {
-        let mut order: Vec<String> = Vec::new();
-        let titles = paths.map(|path| if crate::is_manga(file_name(path)) { parent(path) } else { path });
-        for path in titles.chain(self.order.iter().map(String::as_str)) {
-            if order.len() < ORDER_MAX && !order.iter().any(|p| p == path) {
-                order.push(path.into());
+        let mut first: Vec<&str> = Vec::new();
+        for path in paths.map(|path| if crate::is_manga(file_name(path)) { folder_of(path) } else { path }) {
+            if !first.contains(&path) {
+                first.push(path);
             }
         }
-        let changed = order != self.order;
-        self.order = order;
-        changed
+        if self.order.len() >= first.len() && first.iter().zip(&self.order).all(|(a, b)| a == b) {
+            return false;
+        }
+        let rest = self.order.iter().filter(|p| !first.contains(&p.as_str()));
+        self.order = first.iter().map(|&p| String::from(p)).chain(rest.cloned()).take(ORDER_MAX).collect();
+        true
     }
 
     /// The book series that holds this file.
@@ -370,7 +439,7 @@ mod tests {
     }
 
     fn library() -> Library {
-        let series = |path: &str| Series { path: path.into(), files: 3, read: 1, grouped: false, checked: true };
+        let series = |path: &str| Series { path: path.into(), files: 3, read: 1, grouped: false, checked: true, more: String::new() };
         let mut l = Library {
             manga: vec![series("/m/Alpha"), series("/m/Zeta")],
             books: vec![
@@ -422,6 +491,21 @@ mod tests {
         assert!(!l.read_lately(["/m/Zeta/Zeta 2.xtch"].into_iter()));
         assert!(l.read_lately(["/b/5.epub"].into_iter()));
         assert_eq!(l.order, ["/b/5.epub", "/m/Zeta", "/b/1.epub"]);
+    }
+
+    #[test]
+    fn sorted_by_choice() {
+        let mut l = library();
+        for (at, author) in ["Zoe Adams", "Bell, Al", "", "Ursula K. Moor; X Y", "Cy"].into_iter().enumerate() {
+            l.books[at].meta.author = author.into();
+        }
+        l.read_lately(["/b/5.epub", "/m/Zeta/Zeta 1.xtch"].into_iter());
+        let names = |tab, sort| l.sorted(tab, "", sort).iter().map(|i| l.name(i).to_string()).collect::<Vec<_>>();
+        assert_eq!(names(Tab::Books, Sort::Author), ["Extra", "Lonely", "Tenth", "Second", "Mango"]);
+        assert_eq!(names(Tab::Books, Sort::LastRead), ["Mango", "Extra", "Lonely", "Second", "Tenth"]);
+        assert_eq!((names(Tab::Manga, Sort::LastRead), names(Tab::Manga, Sort::Author)), (vec!["Zeta".into(), "Alpha".to_string()], vec!["Alpha".into(), "Zeta".into()]));
+        assert_eq!(names(Tab::Series, Sort::Author).len(), 3);
+        assert_eq!((l.letter(&Item::Book(0), Sort::Author), l.letter(&Item::Book(0), Sort::Title), l.letter(&Item::Book(2), Sort::Author)), ('A', 'E', '#'));
     }
 
     #[test]

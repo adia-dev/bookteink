@@ -6,7 +6,9 @@
 extern crate alloc;
 
 pub mod epub;
+pub mod kept;
 pub mod library;
+pub mod planks;
 pub mod stats;
 
 use alloc::collections::BTreeMap;
@@ -113,6 +115,11 @@ pub fn parent(path: &str) -> &str {
     }
 }
 
+/// The folder of the series a manga file belongs to.
+pub fn folder_of(path: &str) -> &str {
+    parent(path)
+}
+
 /// Where the app kept its files as Manga Shelf, going by where it is now. None when it
 /// still runs from that folder.
 pub fn old_home(home: &str) -> Option<String> {
@@ -197,6 +204,8 @@ pub struct Series {
     pub grouped: bool,
     /// Every file's progress was asked for once.
     pub checked: bool,
+    /// What another version of the app keeps after these: written back as it was.
+    pub more: String,
 }
 
 impl Series {
@@ -231,8 +240,15 @@ pub fn read_listing(listing: &str) -> Listing<'_> {
     found
 }
 
-/// Every manga series on the card, and the path of every book. `list` gives a folder's listing, or None when it
-/// cannot be read (that folder is left out, the rest still counts).
+/// The chapters of a series in reading order, from the listing of its folder.
+pub fn chapters(listing: &str) -> Vec<String> {
+    let mut all: Vec<String> = read_listing(listing).manga.into_iter().map(String::from).collect();
+    sort_by(&mut all, |a, b| file_cmp(a, b));
+    all
+}
+
+/// Every manga series on the card, and the path of every book. `list` gives a folder's
+/// listing, or None when it cannot be read (that folder is left out, the rest still counts).
 pub fn scan(mut list: impl FnMut(&str) -> Option<String>) -> (Vec<Series>, Vec<String>) {
     let (mut found, mut books) = (Vec::new(), Vec::new());
     let mut todo = Vec::new();
@@ -247,7 +263,7 @@ pub fn scan(mut list: impl FnMut(&str) -> Option<String>) -> (Vec<Series>, Vec<S
         if let Some(first) = files.first() {
             let grouped = is_group(file_name(&path), first);
             let files = files.len().min(u16::MAX as usize) as u16;
-            found.push(Series { path, files, read: 0, grouped, checked: false });
+            found.push(Series { path, files, read: 0, grouped, checked: false, more: String::new() });
         }
     }
     (found, books)
@@ -322,6 +338,10 @@ pub fn write_index(shelf: &[Series]) -> String {
             out.push('\t');
             push_number(&mut out, value as u32);
         }
+        if !s.more.is_empty() {
+            out.push('\t');
+            out.push_str(&s.more);
+        }
         out.push('\n');
     }
     seal(INDEX, &out)
@@ -335,16 +355,11 @@ pub fn read_index(data: &[u8]) -> Option<Vec<Series>> {
     };
     body.lines()
         .map(|line| {
-            let mut fields = line.split('\t');
+            let mut fields = line.splitn(6, '\t');
             let path = fields.next().filter(|p| p.starts_with('/'))?;
             let mut value = || fields.next()?.parse::<u16>().ok();
-            Some(Series {
-                path: String::from(path),
-                files: value()?,
-                read: value()?,
-                grouped: value()? != 0,
-                checked: value()? != 0,
-            })
+            let (files, read, grouped, checked) = (value()?, value()?, value()? != 0, value()? != 0);
+            Some(Series { path: String::from(path), files, read, grouped, checked, more: String::from(fields.next().unwrap_or_default()) })
         })
         .collect()
 }
@@ -373,6 +388,16 @@ impl Progress {
     pub fn get(&self, path: &str) -> u8 {
         let key = hash(path);
         self.entries.binary_search_by_key(&key, |e| e.0).map_or(0, |at| self.entries[at].1)
+    }
+
+    /// Makes it no less than this, by the hash of a path. Whether it was.
+    pub fn raise(&mut self, key: u32, percent: u8) -> bool {
+        match self.entries.binary_search_by_key(&key, |e| e.0) {
+            Ok(at) if self.entries[at].1 >= percent => return false,
+            Ok(at) => self.entries[at].1 = percent,
+            Err(at) => self.entries.insert(at, (key, percent)),
+        }
+        true
     }
 
     /// Remembers `percent` (the firmware's -1, never opened, is 0). Returns what it was.
@@ -424,14 +449,11 @@ impl Progress {
     }
 }
 
-/// Where to go on in a series: the furthest file opened, or the one after it
-/// when that is finished.
-pub fn next_up(percents: &[u8]) -> usize {
-    match percents.iter().rposition(|&p| p > 0) {
-        Some(at) if percents[at] >= 100 => (at + 1).min(percents.len() - 1),
-        Some(at) => at,
-        None => 0,
-    }
+/// Where to go on in a series: the furthest file opened, or the one after it when that
+/// is finished. After the last one, the first that was skipped; None when all are read.
+pub fn next_up(percents: &[u8]) -> Option<usize> {
+    let unread = |from: usize| percents[from..].iter().position(|&p| p < 100).map(|at| from + at);
+    unread(percents.iter().rposition(|&p| p > 0).unwrap_or(0)).or_else(|| unread(0))
 }
 
 // ---- recently opened books ----
@@ -578,6 +600,14 @@ mod tests {
     }
 
     #[test]
+    fn index_of_another_version() {
+        let index = seal(INDEX, "/m/Fox\t1\t0\t0\t1\tsome\t1\n/m/Cat\t1\t0\t0\t1\n");
+        let list = read_index(index.as_bytes()).unwrap();
+        assert_eq!((list[0].more.as_str(), list[1].more.as_str()), ("some\t1", ""));
+        assert_eq!(write_index(&list), index);
+    }
+
+    #[test]
     fn finds_series_anywhere() {
         let shelf = card(&[
             ("/", "Mangas/\nplugins/\n.crosspoint/\nbook.epub\n"),
@@ -650,11 +680,12 @@ mod tests {
 
     #[test]
     fn where_to_go_on() {
-        assert_eq!(next_up(&[]), 0);
-        assert_eq!(next_up(&[0, 0]), 0);
-        assert_eq!(next_up(&[100, 30, 0]), 1);
-        assert_eq!(next_up(&[100, 100, 0]), 2);
-        assert_eq!(next_up(&[100, 100]), 1);
+        assert_eq!(next_up(&[]), None);
+        assert_eq!(next_up(&[0, 0]), Some(0));
+        assert_eq!(next_up(&[100, 30, 0]), Some(1));
+        assert_eq!(next_up(&[100, 100, 0]), Some(2));
+        assert_eq!(next_up(&[100, 100]), None);
+        assert_eq!(next_up(&[100, 0, 100]), Some(1));
     }
 
     #[test]

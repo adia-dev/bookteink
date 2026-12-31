@@ -5,7 +5,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::{file_name, is_manga, parent, sort_by, sum};
+use crate::{file_name, folder_of, is_manga, seal, sort_by, sum, unseal};
 
 pub const LOG: &str = "/.crosspoint/reading_sessions.jsonl";
 /// So much of the log before `read_to` is looked at again, to notice another log.
@@ -13,6 +13,8 @@ pub const MARK: usize = 64;
 /// CrossPoint writes lines of up to 512 bytes; longer ones are damage.
 const LINE_MAX: usize = 4096;
 const HEAD: &[u8; 4] = b"BKT1";
+/// Where CrossPoint keeps the list of what was opened last.
+pub const OPENED: &str = "/.crosspoint/recent.json";
 const DAY: i64 = 86_400;
 
 /// One title's reading on one day.
@@ -33,7 +35,7 @@ pub struct Title {
     pub name: String,
 }
 
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct Stats {
     pub entries: Vec<Entry>,
     pub titles: Vec<Title>,
@@ -90,7 +92,7 @@ impl Stats {
     fn add(&mut self, s: &Session) {
         let (path, name) = match (s.path.as_str(), is_manga(file_name(&s.path))) {
             ("", _) => ("", s.title.as_str()),
-            (path, true) if parent(path) != "/" => (parent(path), file_name(parent(path))),
+            (path, true) if folder_of(path) != "/" => (folder_of(path), file_name(folder_of(path))),
             (path, _) if s.title.is_empty() => (path, crate::library::title_from(path)),
             (path, _) => (path, s.title.as_str()),
         };
@@ -117,6 +119,29 @@ impl Stats {
                 None => self.entries.push(Entry { day, title, secs: here as u32, done }),
             }
         }
+    }
+
+    /// Adds all of another's days.
+    pub fn absorb(&mut self, other: &Stats) {
+        let mut at = Vec::with_capacity(other.titles.len());
+        for t in &other.titles {
+            let same = |o: &Title| o.path == t.path && (!t.path.is_empty() || o.name == t.name);
+            at.push(self.titles.iter().position(same).unwrap_or_else(|| {
+                self.titles.push(t.clone());
+                self.titles.len() - 1
+            }));
+        }
+        for e in &other.entries {
+            if let Ok(title) = u16::try_from(at[e.title as usize]) {
+                self.entries.push(Entry { title, ..e.clone() });
+            }
+        }
+    }
+
+    /// Seconds spent on a title, by its path.
+    pub fn time_on(&self, path: &str) -> u32 {
+        let Some(at) = self.titles.iter().position(|t| t.path == path) else { return 0 };
+        self.entries.iter().filter(|e| e.title as usize == at).fold(0, |sum, e| sum.saturating_add(e.secs))
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -244,6 +269,95 @@ fn read_line(line: &str) -> Option<Session> {
     (fits && !(s.path.is_empty() && s.title.is_empty())).then_some(s)
 }
 
+/// A file CrossPoint lists as opened lately.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opened {
+    pub path: String,
+    pub title: String,
+    pub author: String,
+}
+
+/// CrossPoint's own list of them, newest first: `{"books":[{"path":"…",…},…]}`. None when
+/// it is not that.
+pub fn read_opened(text: &str) -> Option<Vec<Opened>> {
+    let mut json = Json(text.trim());
+    json.sign('{')?;
+    if json.name()? != "books" {
+        return None;
+    }
+    json.sign(':')?;
+    json.sign('[')?;
+    let mut out = Vec::new();
+    while json.sign(']').is_none() {
+        if !out.is_empty() {
+            json.sign(',')?;
+        }
+        json.sign('{')?;
+        let mut one = Opened { path: String::new(), title: String::new(), author: String::new() };
+        loop {
+            let key = json.name()?;
+            json.sign(':')?;
+            match key {
+                "path" => one.path = json.text()?,
+                "title" => one.title = json.text()?,
+                "author" => one.author = json.text()?,
+                _ => json.skip()?,
+            }
+            if json.sign(',').is_none() {
+                json.sign('}')?;
+                break;
+            }
+        }
+        out.push(one);
+    }
+    json.sign('}')?;
+    out.retain(|o| o.path.starts_with('/'));
+    Some(out)
+}
+
+/// How many of the files opened last have to be asked for anew, when `before` are those
+/// known, newest first: all up to the one that was the last then, and any that moved up.
+pub fn news(now: &[Opened], before: &[Heard]) -> usize {
+    let place = |o: &Opened| before.iter().position(|b| b.path == o.path);
+    let mut least = usize::MAX;
+    for (at, one) in now.iter().enumerate().rev() {
+        match place(one) {
+            Some(was) if was > 0 && was < least => least = was,
+            _ => return at + 1,
+        }
+    }
+    0
+}
+
+/// What CrossPoint said of a file it listed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Heard {
+    pub path: String,
+    pub percent: i32,
+}
+
+pub fn write_heard(list: &[Heard]) -> String {
+    let mut out = String::new();
+    for h in list {
+        out.push_str(&h.path);
+        out.push('\t');
+        crate::push_number(&mut out, (h.percent + 1).max(0) as u32);
+        out.push('\n');
+    }
+    seal(HEARD, &out)
+}
+
+pub fn read_heard(data: &[u8]) -> Vec<Heard> {
+    let line = |line: &str| {
+        let mut fields = line.split('\t');
+        let path = String::from(fields.next()?);
+        Some(Heard { path, percent: fields.next()?.parse::<i32>().ok()? - 1 })
+    };
+    unseal(HEARD, data).unwrap_or_default().lines().filter_map(line).collect()
+}
+
+const HEARD: &str = "heard 1";
+
 /// What is left of a line. Its values are flat: text, numbers and words.
 struct Json<'a>(&'a str);
 
@@ -361,6 +475,32 @@ mod tests {
     }
 
     #[test]
+    fn opened_lately() {
+        let text = r#"{"books":[{"path":"/a/b \"1\".xtch","title":"B 1","author":"","coverBmpPath":""},{"path":"/c.epub","title":"C","author":"Ann","x":3}]}"#;
+        let list = read_opened(text).unwrap();
+        assert_eq!((list.len(), list[0].path.as_str(), list[1].author.as_str()), (2, "/a/b \"1\".xtch", "Ann"));
+        assert_eq!(read_opened(r#"{"books":[]}"#), Some(vec![]));
+        for cut in 0..text.len() {
+            assert_eq!(read_opened(&text[..cut]), None);
+        }
+    }
+
+    #[test]
+    fn only_what_was_opened_since_is_asked_for() {
+        let opened = |paths: &str| paths.split(' ').map(|p| Opened { path: p.into(), title: String::new(), author: String::new() }).collect::<Vec<_>>();
+        let heard = |paths: &str| paths.split(' ').map(|p| Heard { path: p.into(), percent: 7 }).collect::<Vec<_>>();
+        let cases =
+            [("a b c", "a b c", 1), ("x a b c", "a b c", 2), ("b a c", "a b c", 2), ("b c a", "a b c", 3), ("x y", "a b", 2), ("a c", "a b c", 1), ("a c b", "a b c", 2)];
+        for (now, before, asked) in cases {
+            assert_eq!(news(&opened(now), &heard(before)), asked, "{now}");
+        }
+        assert_eq!((news(&opened("a b"), &[]), news(&[], &heard("a"))), (2, 0));
+        let list = heard("/a /b");
+        assert_eq!(read_heard(write_heard(&list).as_bytes()), list);
+        assert_eq!(read_heard(b""), []);
+    }
+
+    #[test]
     fn dates() {
         assert_eq!((day_of(1970, 1, 1), day_of(2000, 3, 1), day_of(2026, 12, 29)), (0, 11_017, TODAY as i32));
         assert_eq!(NOON / DAY, TODAY as i64);
@@ -390,6 +530,17 @@ mod tests {
         assert_eq!((s.streaks(TODAY), s.streaks(TODAY + 1), s.streaks(TODAY + 2), s.days(TODAY).len()), ((2, 2), (2, 2), (0, 2), 3));
         assert_eq!(s.streaks(TODAY - 1), (1, 1)); // what is ahead of the clock does not count
         assert_eq!(Stats::default().streaks(TODAY), (0, 0));
+    }
+
+    #[test]
+    fn kept_in_two_places() {
+        let entry = |title, secs| Entry { day: 5, title, secs, done: 0 };
+        let title = |path: &str| Title { path: path.into(), name: file_name(path).into() };
+        let s = Stats { entries: vec![entry(0, 10), entry(1, 5)], titles: vec![title("/m/Fox"), title("/m/Cat")], read_to: 9, mark: 3 };
+        assert_eq!((s.time_on("/m/Fox"), s.time_on("/x")), (10, 0));
+        let mut more = s.clone();
+        more.absorb(&Stats { entries: vec![entry(0, 7), entry(1, 1)], titles: vec![title("/new"), title("/m/Fox")], ..Stats::default() });
+        assert_eq!((more.time_on("/m/Fox"), more.time_on("/new"), more.titles_read(5, 5).len()), (11, 7, 3));
     }
 
     #[test]

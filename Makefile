@@ -36,6 +36,7 @@ $(RUNNER): vendor/dessen/host/Session.cpp
 test: $(APP)/app.bin $(RUNNER)
 	cargo test --lib
 	python3 tests/screens.py
+	python3 tools/bench.py --check
 
 clean:
 	rm -rf dist target

@@ -3,7 +3,7 @@
 use super::*;
 use shelf::stats::{date_of, day_of, next_month, weekday};
 
-const MONTHS: [&str; 12] =
+pub const MONTHS: [&str; 12] =
     ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const PARTS: [&str; 3] = ["Calendar", "Trend", "Titles"];
 const GOALS: [u32; 8] = [0, 10, 15, 20, 30, 45, 60, 90];
@@ -18,7 +18,7 @@ enum Hit {
 }
 
 /// `25m`, `3h 05m`, `120h`.
-fn span(secs: u32) -> String {
+pub fn span(secs: u32) -> String {
     let (hours, minutes) = (secs / 3600, secs / 60 % 60);
     match (hours, minutes) {
         (0, 0) if secs > 0 => String::from("<1m"),
@@ -28,15 +28,20 @@ fn span(secs: u32) -> String {
     }
 }
 
-fn plural(count: usize, one: &str, more: &str) -> String {
+pub fn plural(count: usize, one: &str, more: &str) -> String {
     number(count) + " " + if count == 1 { one } else { more }
 }
 
 /// Today where the reader is; None while its clock is not set.
-fn today() -> Option<i32> {
+pub fn today() -> Option<i32> {
+    now().map(|(_, day)| day)
+}
+
+/// The hour and minute there, and the day.
+pub fn now() -> Option<([u8; 2], i32)> {
     let mut t = [0; 8];
     let year = |t: &[u8; 8]| u16::from_le_bytes([t[0], t[1]]) as i32;
-    (dsn_clock(&mut t) >= 0 && year(&t) >= 2025).then(|| day_of(year(&t), t[2] as i32, t[3] as i32))
+    (dsn_clock(&mut t) >= 0 && year(&t) >= 2025).then(|| ([t[4], t[5]], day_of(year(&t), t[2] as i32, t[3] as i32)))
 }
 
 /// Which day, month and part are shown.
@@ -49,7 +54,7 @@ struct Place {
 }
 
 impl Shelf {
-    fn time(&self, first: i32, last: i32) -> u32 {
+    pub fn time(&self, first: i32, last: i32) -> u32 {
         if last < 0 { 0 } else { self.stats.time(first.max(0) as u16, last as u16) }
     }
 
@@ -59,14 +64,14 @@ impl Shelf {
         let secs = self.time(today, today);
         let (streak, _) = self.stats.streaks(today as u16);
         let days = number(streak as usize) + "-day streak";
-        let time = match self.goal {
+        let time = match self.view.goal {
             0 => span(secs) + " today",
             goal => number(secs as usize / 60) + "/" + &number(goal as usize) + "m today",
         };
         let both = time.clone() + ", " + &days;
         let short = time.replace(" today", ", ") + &days;
         let lines = match (secs, streak) {
-            (0, 0 | 1) if self.goal == 0 => return None,
+            (0, 0 | 1) if self.view.goal == 0 => return None,
             (0, 2..) => [both, days.clone(), days],
             (_, 2..) => [both, short, time],
             _ => [time.clone(), time.clone(), time],
@@ -74,9 +79,9 @@ impl Shelf {
         lines.into_iter().find(|line| width(line, DSN_FONT_SMALL) + 4 <= w)
     }
 
-    pub fn stats_screen(&mut self) {
-        self.history();
-        let head = self.body + 20;
+    /// `part`: which of `PARTS` comes first.
+    pub fn stats_screen(&mut self, part: usize) {
+        let head = self.head();
         let clock = today();
         let Some(last) = clock.or_else(|| self.stats.entries.iter().map(|e| e.day as i32).max()) else {
             return self.nothing_read(head);
@@ -90,14 +95,14 @@ impl Shelf {
             let (y, m, _) = date_of(day);
             (y, m)
         };
-        let mut at = Place { part: 0, month: month_of(last), day: last, page: 0 };
+        let mut at = Place { part, month: month_of(last), day: last, page: 0 };
         let mut drawn = None;
         let mut spots = Vec::new();
         dsn_back_button(0, 0, self.w, head);
         loop {
             let per = self.titles_per_page(head);
             let pages = if at.part == 2 { titles.len().div_ceil(per).max(1) } else { 1 };
-            if drawn != Some((at, self.goal)) {
+            if drawn != Some((at, self.view.goal)) {
                 spots.clear();
                 dsn_clear();
                 self.top_bar("Reading Stats", head, at.page, pages);
@@ -115,7 +120,7 @@ impl Shelf {
                     }
                 }
                 dsn_refresh();
-                drawn = Some((at, self.goal));
+                drawn = Some((at, self.view.goal));
             }
 
             let event = dsn_wait_event();
@@ -139,6 +144,7 @@ impl Shelf {
                 Some(Hit::Day(day)) => at.day = day,
                 Some(Hit::Goal) => {
                     self.pick_goal(head);
+                    dsn_back_button(0, 0, self.w, head);
                     drawn = None;
                 }
                 None => {}
@@ -178,10 +184,11 @@ impl Shelf {
         let labels: Vec<String> =
             GOALS.iter().map(|&m| if m == 0 { "No daily goal".into() } else { number(m as usize) + " minutes a day" }).collect();
         let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-        let h = (self.small + 20).min((self.h - head - 8) / GOALS.len() as i32) * GOALS.len() as i32;
+        let ticked: Vec<bool> = GOALS.iter().map(|&m| m == self.view.goal).collect();
+        let h = (self.small + 24).min((self.h - head - 8) / GOALS.len() as i32) * GOALS.len() as i32;
         let w = 280;
-        if let Some(chosen) = self.pick(rect((self.w - w) / 2, head + (self.h - head - h) / 2, w, h), &labels) {
-            self.goal = GOALS[chosen];
+        if let Some(chosen) = self.pick(rect((self.w - w) / 2, head + (self.h - head - h) / 2, w, h), &labels, Some(&ticked)) {
+            self.view.goal = GOALS[chosen];
             self.save_view();
         }
     }
@@ -205,14 +212,14 @@ impl Shelf {
         }
         let y = y + self.body + self.small + 6;
         let row = rect(GUTTER, y, self.w - 2 * GUTTER, self.small + 14);
-        let label = match self.goal {
+        let label = match self.view.goal {
             0 => String::from("Set a daily goal"),
             goal => String::from("Daily goal ") + &number(goal as usize) + "m",
         };
         let side = width(&label, DSN_FONT_SMALL) + 4;
         text(rect(row.x, row.y, side, row.h), &label, DSN_FONT_SMALL, DSN_ALIGN_LEFT, 1, 0);
-        if self.goal > 0 && clock.is_some() {
-            bar(rect(row.x + side + 12, row.y + row.h / 2 - 7, row.w - side - 12, 14), (secs / 60 * 100 / self.goal).min(100) as i32);
+        if self.view.goal > 0 && clock.is_some() {
+            bar(rect(row.x + side + 12, row.y + row.h / 2 - 7, row.w - side - 12, 14), (secs / 60 * 100 / self.view.goal).min(100) as i32);
         } else {
             chevron(rect(row.x + side, row.y, 24, row.h), true);
         }
@@ -275,7 +282,7 @@ impl Shelf {
             text(rect(r.x, inner.y, r.w, self.small), &number((day - from + 1) as usize), DSN_FONT_SMALL, DSN_ALIGN_CENTER, 1, bold);
             let shade = rect(inner.x + 5, inner.y + self.small, inner.w - 10, inner.h - self.small - 5);
             if secs > 0 && shade.h > 2 {
-                let (some, plenty) = if self.goal > 0 { (self.goal * 30, self.goal * 60) } else { (15 * 60, 45 * 60) };
+                let (some, plenty) = if self.view.goal > 0 { (self.view.goal * 30, self.view.goal * 60) } else { (15 * 60, 45 * 60) };
                 let ink = if secs >= plenty { DSN_BLACK } else if secs >= some { DSN_DARK_GRAY } else { DSN_LIGHT_GRAY };
                 dsn_fill(shade.x, shade.y, shade.w, shade.h, ink);
                 frame(shade, 1, 0);
@@ -399,7 +406,7 @@ impl Shelf {
 }
 
 /// First and last day of a month.
-fn days_of((year, month): (i32, i32)) -> (i32, i32) {
+pub fn days_of((year, month): (i32, i32)) -> (i32, i32) {
     let next = next_month(year, month, 1);
     (day_of(year, month, 1), day_of(next.0, next.1, 1) - 1)
 }
