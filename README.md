@@ -5,7 +5,7 @@
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 
 A home screen for people who read both: the book you are on, tabs, and covers for your ebooks
-and your manga, with every series on one stack. Bookteink (formerly Manga Shelf) is a small app
+and your manga, with every series on one stack. Bookteink is a small app
 for [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader), the open-source
 e-reader firmware. It is inspired by [Bookshelf](https://github.com/AndyHazz/bookshelf.koplugin)
 for KOReader, but not affiliated with it.
@@ -73,16 +73,6 @@ shown as examples: Bookteink comes with none.*
 
 To update, copy the new folder over the old one and choose merge, not replace: what the app
 remembers is in the same folder. Your progress stays.
-
-### Coming from Manga Shelf
-
-Copy the `bookteink` folder beside `/plugins/manga-shelf`, and leave the old folder there for now.
-On its first start Bookteink copies the progress, series and view it finds in it, and never
-changes it. If Manga Shelf was your home screen, choose Bookteink as Home Launcher:
-CrossPoint keeps opening the old app until you do.
-
-After that you can delete `/plugins/manga-shelf`. If you had put covers in its `covers` folder,
-move that folder to `/plugins/bookteink` first.
 
 ### Make it your home screen
 

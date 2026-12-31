@@ -57,8 +57,6 @@ struct Shelf {
     touch: bool,
     /// The app's own folder.
     home: String,
-    /// The folder beside it from when the app was called Manga Shelf. Only ever read.
-    old: String,
     buf: Vec<u8>,
     lib: Library,
     progress: Progress,
@@ -221,7 +219,6 @@ fn run() -> i32 {
         body: dsn_line_height(DSN_FONT_BODY),
         touch: has(Need::Touch),
         home: String::new(),
-        old: String::new(),
         buf: Vec::new(),
         lib: Library::default(),
         progress: Progress::default(),

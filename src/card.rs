@@ -139,7 +139,6 @@ impl Shelf {
         let mut dir = [0; 256];
         let n = dsn_fs_app_dir(&mut dir);
         self.home = usize::try_from(n).ok().and_then(|n| dir.get(..n)).map(|d| String::from_utf8_lossy(d).into_owned()).unwrap_or_default();
-        self.old = shelf::old_home(&self.home).unwrap_or_default();
 
         let mut list = None;
         let session = self.read_all(&self.own(SESSION));
@@ -260,20 +259,12 @@ impl Shelf {
         }
     }
 
-    /// What versions before 0.6 kept, each in a file of its own; or before 0.3 beside the
-    /// app, in the folder it had as Manga Shelf. That one is only ever read.
+    /// What versions before 0.6 kept, each in a file of its own.
     fn earlier(&mut self) -> Known {
-        let moved = !self.old.is_empty() && self.read_all(&self.own("progress.bin")).is_empty();
-        let find = |name: &str| {
-            let own = self.read_all(&self.own(name));
-            if own.is_empty() && moved { self.read_all(&shelf::join(&self.old, name)) } else { own }
-        };
+        let find = |name: &str| self.read_all(&self.own(name));
         let books = find("books.idx");
         let (progress, order, index) = (find("progress.bin"), find("order.txt"), find("shelf.idx"));
         let (stats, view) = (find("stats.bin"), find("view.txt"));
-        if library::read_books_1(&books).is_some() && moved {
-            self.write("books.idx", &books);
-        }
         if let Some(view) = core::str::from_utf8(&view).ok().and_then(View::read_earlier) {
             self.view = view;
         }
@@ -792,11 +783,7 @@ impl Shelf {
     /// under its old name.
     fn manga_cover(&mut self, folder: &str) -> Vec<u8> {
         let name = String::from("covers/") + file_name(folder) + ".x4";
-        let mut paths = vec![shelf::join(folder, ".cover.x4"), self.own(&name)];
-        if !self.old.is_empty() {
-            paths.push(shelf::join(&self.old, &name));
-        }
-        for path in paths {
+        for path in [shelf::join(folder, ".cover.x4"), self.own(&name)] {
             if let Some(data) = self.read(&path)
                 && shelf::read_cover(data).is_some()
             {
