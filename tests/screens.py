@@ -682,40 +682,19 @@ class Books(Screens):
         self.refresh()
         self.assertNotIn("Newcomer", self.card.texts())
 
-    def test_upgrade_from_0_1(self):
-        """The first version's files: its progress and series stay, books are added."""
+    def test_upgrade_from_0_2(self):
+        """Its progress, series and books stay, without another look through the card."""
         self.library()
-        (self.card.root / "Mangas/M/M 001.xtch").touch()
-        self.card.opened(("/Mangas/M/M 001.xtch", 100))
+        self.card.opened(("/Mangas/M/M 001.xtch", 100), ("/Books/a.epub", 100))
         self.card.run()
         app = self.card.root / "app"
         as_0_5_wrote(app)
         self.as_0_2_wrote(app)
-        for name in ("books.idx", "order.txt", "view.txt"):
-            (app / name).unlink(missing_ok=True)
         self.card.opened()
-        self.card.run()
-        self.shows("1/3", "Alone")
+        out = self.card.run().out
+        self.assertNotIn("Checking what you have read", out)
+        self.shows("1/3", "1/2", "Alone")
         self.assertEqual({p.name for p in app.iterdir()}, {"kept.bin", "books.idx", "covers-0.pak", "session.txt"})
-
-    # ---- the first start under the new name ----
-
-    def from_manga_shelf(self, *leave_out):
-        """A card where the app ran as Manga Shelf, and has not run as Bookteink yet."""
-        self.library()
-        self.card.opened(("/Mangas/M/M 001.xtch", 100), ("/Books/a.epub", 100), ("/Books/deep/c.epub", 40))
-        self.card.run(BOOKS)
-        (self.card.root / "Mangas/M/.cover.x4").unlink()
-        old = (self.card.root / "app").rename(self.card.root / "manga-shelf")
-        (old / "app.bin").write_bytes(b"the old app")
-        (old / "covers").mkdir()
-        (old / "covers/M.x4").write_bytes(COVER)
-        as_0_5_wrote(old)
-        self.as_0_2_wrote(old)
-        for name in leave_out:
-            (old / name).unlink()
-        self.card.opened()  # the firmware no longer lists or knows any of it
-        return old
 
     def as_0_2_wrote(self, folder):
         """Turns the app's files into those of 0.2: no lengths and sums, blurbs in the lines."""
@@ -735,95 +714,6 @@ class Books(Screens):
         (folder / "progress.bin").write_bytes((folder / "progress.bin").read_bytes()[:-4])
         if (folder / "view.txt").exists():
             (folder / "view.txt").write_text((folder / "view.txt").read_text().rsplit(" ", 1)[0])
-
-    def state(self, folder):
-        return {p.relative_to(folder): (p.stat().st_mtime_ns, p.is_file() and p.read_bytes()) for p in folder.rglob("*")}
-
-    def test_takes_over_from_manga_shelf(self):
-        old = self.from_manga_shelf()
-        before = self.state(old)
-        out = self.card.run().out
-        self.assertNotIn("Looking for books", out)  # no search of the card
-        self.assertNotIn("Checking what you have read", out)
-        self.shows("Alone", "Zero Hour")
-        self.assertNotIn("M", self.card.texts())  # still on the tab that was open
-        self.card.run("t49,206;")
-        self.shows("1/3", "1/2")
-        self.assertEqual(self.card.last.count("bitmap"), 1)  # the old folder's cover
-        self.assertEqual(self.state(old), before)
-        _, progress, order, *_ = parts(self.card.root / "app")
-        self.assertEqual(progress[:-4], (old / "progress.bin").read_bytes())
-        self.assertEqual(order + b"\n", (old / "order.txt").read_bytes())
-
-    def test_takes_over_only_once(self):
-        old = self.from_manga_shelf()
-        self.card.run()
-        self.card.opened(("/Mangas/M/M 002.xtch", 100), ("/Mangas/M/M 001.xtch", 100))
-        self.card.run("t49,206;")
-        self.shows("2/3")
-        (old / "progress.bin").write_bytes(b"MSP1")
-        self.card.opened()
-        self.card.run()
-        self.shows("2/3")
-        # And without the old folder, all is still there.
-        old.rename(self.card.root / "elsewhere")
-        self.card.run()
-        self.shows("2/3", "1/2")
-
-    def test_takes_over_from_0_1(self):
-        """The first version knew no books: they are read, manga progress stays."""
-        old = self.from_manga_shelf("books.idx", "order.txt", "view.txt")
-        before = self.state(old)
-        self.card.run()
-        self.shows("1/3", "Alone", "The Set")
-        self.assertEqual(self.state(old), before)
-
-    def test_damaged_manga_shelf_folder(self):
-        old = self.from_manga_shelf()
-        good = {p.name: p.read_bytes() for p in old.iterdir() if p.is_file()}
-        for damage in (lambda d: b"", lambda d: b"\xff\x00junk", lambda d: d[:-1], lambda d: d + b"\xff"):
-            for name in ("shelf.idx", "books.idx", "progress.bin", "order.txt", "view.txt"):
-                (old / name).write_bytes(damage(good[name]))
-            (old / "covers/M.x4").write_bytes(damage(COVER))
-            before = self.state(old)
-            for file in (self.card.root / "app").glob("*"):
-                file.unlink()
-            self.card.run("t49,206;")
-            self.shows("Alone", "M", "The Set")
-            self.assertEqual(self.card.last.count("bitmap"), 0)
-            self.assertEqual(self.state(old), before)
-        # One damaged file does not cost the others.
-        for name, data in good.items():
-            (old / name).write_bytes(data)
-        (old / "shelf.idx").write_bytes(b"junk")
-        for file in (self.card.root / "app").glob("*"):
-            file.unlink()
-        self.card.opened(("/Mangas/M/M 001.xtch", 100), ("/Books/a.epub", 100))
-        self.card.run("t49,206;")
-        self.shows("1/3", "1/2")
-
-    def test_odd_manga_shelf_folder(self):
-        self.library()
-        old = self.card.root / "manga-shelf"
-        old.mkdir()  # nothing in it
-        self.card.run()
-        self.shows("Alone", "M")
-        old.rmdir()
-        old.write_bytes(b"a file")
-        for file in (self.card.root / "app").glob("*"):
-            file.unlink()
-        self.card.run()
-        self.shows("Alone", "M")
-        self.assertEqual(old.read_bytes(), b"a file")
-
-    def test_own_memory_wins_over_manga_shelf(self):
-        self.library()
-        self.card.run()
-        kept = (self.card.root / "app/kept.bin").read_bytes()
-        (self.card.root / "manga-shelf").mkdir()
-        (self.card.root / "manga-shelf/progress.bin").write_bytes(b"MSP1" + b"\x01\x02\x03\x04\x64")
-        self.card.run()
-        self.assertEqual((self.card.root / "app/kept.bin").read_bytes(), kept)
 
     def test_blurbs_cut_off(self):
         self.library()

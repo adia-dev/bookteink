@@ -138,13 +138,6 @@ pub fn chapter_of(path: &str) -> Cow<'_, str> {
     if own != folder && is_manga(file_name(path)) { Cow::Owned(join(folder, file_name(path))) } else { Cow::Borrowed(path) }
 }
 
-/// Where the app kept its files as Manga Shelf, going by where it is now. None when it
-/// still runs from that folder.
-pub fn old_home(home: &str) -> Option<String> {
-    let old = "manga-shelf";
-    (home.starts_with('/') && !file_name(home).eq_ignore_ascii_case(old)).then(|| join(parent(home), old))
-}
-
 /// At most `TEXT_MAX` bytes, cut between characters.
 pub fn clip(text: &str) -> &str {
     let mut end = text.len().min(TEXT_MAX);
@@ -779,14 +772,6 @@ mod tests {
         assert!(Progress::from_bytes(old, false).is_none() && Progress::from_bytes(&old[..old.len() - 1], true).is_none());
         assert_eq!(data[4..].chunks_exact(5).count(), 2);
         assert!(Progress::from_bytes(b"junk", true).is_none() && Progress::from_bytes(b"", true).is_none());
-    }
-
-    #[test]
-    fn the_folder_it_had_before() {
-        assert_eq!(old_home("/plugins/bookteink").as_deref(), Some("/plugins/manga-shelf"));
-        assert_eq!(old_home("/app").as_deref(), Some("/manga-shelf"));
-        assert_eq!(old_home("/plugins/Manga-Shelf"), None);
-        assert_eq!(old_home(""), None);
     }
 
     #[test]
