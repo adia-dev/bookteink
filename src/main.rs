@@ -96,7 +96,9 @@ struct Shelf {
 struct Recent {
     /// The chapter or book.
     path: String,
-    /// How far CrossPoint says it was read.
+    /// The version of it that was opened last.
+    file: String,
+    /// What CrossPoint says of the version that got furthest.
     said: i32,
     /// That is not what it said last time.
     new: bool,
@@ -354,6 +356,13 @@ fn bar(r: Rect, percent: i32) {
     }
 }
 
+/// Panels on a page, 18 wide and high: this opens panel by panel.
+fn panel_mark(x: i32, y: i32) {
+    frame(rect(x, y, 18, 18), 2, 2);
+    dsn_line(x + 1, y + 9, x + 17, y + 9, 2, DSN_BLACK);
+    dsn_line(x + 10, y + 1, x + 10, y + 9, 2, DSN_BLACK);
+}
+
 /// How full it is, in percent, where the reader can tell. Above that is whether it charges.
 fn battery() -> Option<i32> {
     let level = dsn_battery();
@@ -557,7 +566,7 @@ impl Shelf {
 
     /// Goes on with what is in the panel: that book, or the next chapter or volume.
     fn read_on(&mut self) {
-        if let Some(path) = self.recents.first().map(|book| book.path.clone()) {
+        if let Some(path) = self.recents.first().map(|book| book.file.clone()) {
             match self.next_of_lead() {
                 Some(item) => self.go_on(&item),
                 None => self.open(&path, None),
@@ -714,7 +723,7 @@ impl Shelf {
                 Some(Act::Entry(at)) => {
                     let item = match &entries {
                         Entries::Files(files) => {
-                            if let Some(path) = files.get(at).map(|&at| self.recents[at].path.clone()) {
+                            if let Some(path) = files.get(at).map(|&at| self.recents[at].file.clone()) {
                                 self.open(&path, None);
                             }
                             None

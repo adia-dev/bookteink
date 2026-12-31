@@ -43,6 +43,8 @@ MANGA = [
     ("Hollow Tide", 16, 16, lambda x, y: 0.5 + 0.5 * math.sin(math.hypot(x - 20, y - 140) / 5)),
 ]
 
+# The first 20 chapters of this one are there as panels too.
+PANELS = "Clockwork Orchard"
 
 # title, author, series, number, blurb, percent read (None: never opened), look
 BOOKS = [
@@ -173,6 +175,10 @@ def main(target):
         folder = target / "Mangas" / title
         folder.mkdir(parents=True)
         (folder / ".cover.x4").write_bytes(cover(shade))
+        if title == PANELS:
+            (folder / "Panels").mkdir()
+            for n in range(1, 21):
+                (folder / "Panels" / f"{title} {n:03}.xtch").write_bytes(chapter(f"{title} {n:03}", 260))
         for n in range(1, count + 1):
             (folder / f"{title} {n:03}.xtch").write_bytes(chapter(f"{title} {n:03}"))
             percent = 100 if n <= read else 45 if n == read + 1 and read else None

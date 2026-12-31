@@ -5,7 +5,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::{file_name, folder_of, is_manga, seal, sort_by, sum, unseal};
+use crate::{file_name, folder_of, is_manga, seal, series_of, sort_by, sum, unseal};
 
 pub const LOG: &str = "/.crosspoint/reading_sessions.jsonl";
 /// So much of the log before `read_to` is looked at again, to notice another log.
@@ -125,9 +125,10 @@ impl Stats {
     pub fn absorb(&mut self, other: &Stats) {
         let mut at = Vec::with_capacity(other.titles.len());
         for t in &other.titles {
+            let t = Title { path: series_of(&t.path).into(), name: if series_of(&t.path) == t.path { &t.name } else { file_name(series_of(&t.path)) }.into() };
             let same = |o: &Title| o.path == t.path && (!t.path.is_empty() || o.name == t.name);
             at.push(self.titles.iter().position(same).unwrap_or_else(|| {
-                self.titles.push(t.clone());
+                self.titles.push(t);
                 self.titles.len() - 1
             }));
         }
@@ -136,6 +137,16 @@ impl Stats {
                 self.entries.push(Entry { title, ..e.clone() });
             }
         }
+    }
+
+    /// The same days, with what was read in `Panels` folders added to their series.
+    pub fn joined(self) -> Stats {
+        if self.titles.iter().all(|t| series_of(&t.path) == t.path) {
+            return self;
+        }
+        let mut out = Stats { read_to: self.read_to, mark: self.mark, ..Stats::default() };
+        out.absorb(&self);
+        out
     }
 
     /// Seconds spent on a title, by its path.
@@ -334,14 +345,18 @@ pub fn news(now: &[Opened], before: &[Heard]) -> usize {
 pub struct Heard {
     pub path: String,
     pub percent: i32,
+    /// The same, or that of the chapter's other version when it got further.
+    pub most: i32,
 }
 
 pub fn write_heard(list: &[Heard]) -> String {
     let mut out = String::new();
     for h in list {
         out.push_str(&h.path);
-        out.push('\t');
-        crate::push_number(&mut out, (h.percent + 1).max(0) as u32);
+        for value in [h.percent, h.most] {
+            out.push('\t');
+            crate::push_number(&mut out, (value + 1).max(0) as u32);
+        }
         out.push('\n');
     }
     seal(HEARD, &out)
@@ -351,7 +366,8 @@ pub fn read_heard(data: &[u8]) -> Vec<Heard> {
     let line = |line: &str| {
         let mut fields = line.split('\t');
         let path = String::from(fields.next()?);
-        Some(Heard { path, percent: fields.next()?.parse::<i32>().ok()? - 1 })
+        let mut value = || Some(fields.next()?.parse::<i32>().ok()? - 1);
+        Some(Heard { path, percent: value()?, most: value()? })
     };
     unseal(HEARD, data).unwrap_or_default().lines().filter_map(line).collect()
 }
@@ -488,7 +504,7 @@ mod tests {
     #[test]
     fn only_what_was_opened_since_is_asked_for() {
         let opened = |paths: &str| paths.split(' ').map(|p| Opened { path: p.into(), title: String::new(), author: String::new() }).collect::<Vec<_>>();
-        let heard = |paths: &str| paths.split(' ').map(|p| Heard { path: p.into(), percent: 7 }).collect::<Vec<_>>();
+        let heard = |paths: &str| paths.split(' ').map(|p| Heard { path: p.into(), percent: -1, most: 7 }).collect::<Vec<_>>();
         let cases =
             [("a b c", "a b c", 1), ("x a b c", "a b c", 2), ("b a c", "a b c", 2), ("b c a", "a b c", 3), ("x y", "a b", 2), ("a c", "a b c", 1), ("a c b", "a b c", 2)];
         for (now, before, asked) in cases {
@@ -533,14 +549,15 @@ mod tests {
     }
 
     #[test]
-    fn kept_in_two_places() {
+    fn read_in_two_places() {
         let entry = |title, secs| Entry { day: 5, title, secs, done: 0 };
         let title = |path: &str| Title { path: path.into(), name: file_name(path).into() };
-        let s = Stats { entries: vec![entry(0, 10), entry(1, 5)], titles: vec![title("/m/Fox"), title("/m/Cat")], read_to: 9, mark: 3 };
-        assert_eq!((s.time_on("/m/Fox"), s.time_on("/x")), (10, 0));
+        let s = Stats { entries: vec![entry(0, 10), entry(1, 5)], titles: vec![title("/m/Fox/Panels"), title("/m/Fox")], read_to: 9, mark: 3 }.joined();
+        assert_eq!((s.titles.len(), s.titles[0].name.as_str(), s.time_on("/m/Fox"), s.time_on("/x"), s.read_to, s.mark), (1, "Fox", 15, 0, 9, 3));
         let mut more = s.clone();
         more.absorb(&Stats { entries: vec![entry(0, 7), entry(1, 1)], titles: vec![title("/new"), title("/m/Fox")], ..Stats::default() });
-        assert_eq!((more.time_on("/m/Fox"), more.time_on("/new"), more.titles_read(5, 5).len()), (11, 7, 3));
+        assert_eq!((more.time_on("/m/Fox"), more.time_on("/new"), more.titles_read(5, 5).len()), (16, 7, 2));
+        assert_eq!(stats(&line("/m/Fox/Panels/Fox 001.xtch", "x", NOON, 60, 0, 0)).0.titles[0].path, "/m/Fox");
     }
 
     #[test]

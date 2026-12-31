@@ -441,16 +441,20 @@ class Screens(unittest.TestCase):
         self.shows("Page 7 of 7")
 
     def test_left_from_0_5(self):
+        """Its chapters made for panels count for the chapters, and are not on the shelf."""
         path = "/Mangas/Fox"
-        self.card.series(path, chapters("Fox", 1, 6), cover=True)
+        self.card.series(path, chapters("Fox", 1, 6) + ["Fox 005.panels"], cover=True)
+        self.card.series(path + "/Panels", chapters("Fox", 1, 3))
         self.card.series("/Mangas/Other", chapters("Other", 1, 2))
-        self.card.opened((f"{path}/Fox 002.xtch", 100), (f"{path}/Fox 003.xtch", 40), (f"{path}/Fox 001.xtch", 100))
-        self.card.read((f"{path}/Fox 002.xtch", "Fox 002", 0, 10, True), (f"{path}/Fox 001.xtch", "Fox 001", 1, 5, True))
+        self.card.opened((f"{path}/Panels/Fox 002.xtch", 100), (f"{path}/Panels/Fox 003.xtch", 40), (f"{path}/Fox 001.xtch", 100))
+        self.card.read((f"{path}/Panels/Fox 002.xtch", "Fox 002", 0, 10, True), (f"{path}/Fox 001.xtch", "Fox 001", 1, 5, True))
         self.card.run()
         self.shows("2/6", "Chapter 2")
+        self.assertNotIn("Panels", self.card.texts())
         app = self.card.root / "app"
         as_0_5_wrote(app)
-        body = (app / "shelf.idx").read_bytes().split(b"\n", 1)[1].replace(b"/Mangas/Fox\t6\t2\t0\t1\n", b"/Mangas/Fox\t6\t0\t0\t1\n")
+        body = (app / "shelf.idx").read_bytes().split(b"\n", 1)[1].replace(b"/Mangas/Fox\t6\t2\t0\t1\n", b"/Mangas/Fox\t6\t0\t0\t1\tPanels\n")
+        self.assertIn(b"Panels", body)
         (app / "shelf.idx").write_bytes(b"manga 2 %d %d\n" % (len(body), total(body)) + body)
         (app / "progress.bin").write_bytes(summed(b"MSP1"))
         # Chapter 5 was read inside the app, with 20 minutes of reading.
@@ -463,7 +467,9 @@ class Screens(unittest.TestCase):
         for name in ("modes.bin", "recent.txt", "now"):
             (app / name).write_bytes(b"old")
         (app / "view.txt").write_text("4 0 0 30 1")
-        self.card.opened((f"{path}/Fox 001.xtch", 100), (f"{path}/Fox 002.xtch", 100), (f"{path}/Fox 003.xtch", 40))
+        self.card.opened((f"{path}/Fox 001.xtch", 100))
+        recent = self.card.root / ".dessen/shelf.tsv"
+        recent.write_text(recent.read_text() + "".join(f"{path}/Panels/Fox {n:03}.xtch\tx\t\t{p}\n" for n, p in ((2, 100), (3, 40))))
         self.card.run()
         self.shows("3/6", "30/30m today, 2-day streak")
         self.assertEqual(self.card.last.count("text"), self.card.run().last.count("text"))
@@ -476,7 +482,9 @@ class Screens(unittest.TestCase):
         (app / "kept.bin").write_bytes(b"")
         self.card.run()
         self.shows("3/6", "30/30m today, 2-day streak")
+        (self.card.root / "Mangas/Fox/Panels/Fox 001.xtch").unlink()
         self.refresh()
+        self.assertNotIn("Panels", self.card.texts())
 
     def test_refresh(self):
         self.card.series("/Mangas/A", chapters("A", 1, 2))
@@ -971,6 +979,153 @@ class ReadingStats(Screens):
                 self.shows(wanted)
 
 
+class Panels(Screens):
+    """Chapters made to be read panel by panel, in a `Panels` folder of their series."""
+
+    OWN, MADE = "/Mangas/Ash/Ash 00%d.xtch", "/Mangas/Ash/Panels/Ash 00%d.xtch"
+    LIST, SWITCH = MANGA + FIRST, "t60,770;"
+
+    def ash(self, own=(1, 4), made=(1, 2)):
+        if own:
+            self.card.series("/Mangas/Ash", chapters("Ash", *own))
+        self.card.series("/Mangas/Ash/Panels", chapters("Ash", *made))
+
+    def launches(self, keys, *files, **how):
+        self.assertEqual(self.card.run(keys, **how).launched(), [f"reader {file}" for file in files])
+        for path in (self.card.root / "app").glob("session*"):
+            path.unlink()  # not back in the series at the next start
+
+    def tap(self, label, before=LIST, held=False):
+        self.card.run(before)
+        at = self.card.at(label)
+        return before + (at.upper() if held else at)
+
+    def test_one_series(self):
+        self.ash(made=(1, 5))
+        self.card.run(MANGA)
+        self.shows("Ash", "5")
+        self.assertNotIn("Panels", self.card.texts())
+        self.card.run(self.LIST)
+        self.shows("Chapter 5", "Panels")
+        self.assertEqual(self.card.texts().count("Chapter 1"), 1)
+        self.launches(self.tap("Chapter 1"), self.MADE % 1)
+        self.launches(self.tap("Chapter 5"), self.MADE % 5)
+        self.launches(self.LIST + CONTINUE, self.MADE % 1)
+
+    def test_switch_is_kept_for_the_series(self):
+        self.ash()
+        self.card.series("/Mangas/Bay", chapters("Bay", 1, 2))
+        self.card.series("/Mangas/Bay/Panels", chapters("Bay", 1, 2))
+        self.launches(self.tap("Chapter 3"), self.OWN % 3)
+        self.card.run(self.LIST + self.SWITCH)
+        self.shows("Pages")
+        self.launches(self.tap("Chapter 1"), self.OWN % 1)
+        self.launches(self.LIST + CONTINUE, self.OWN % 1)
+        self.refresh()
+        self.launches(self.LIST + CONTINUE, self.OWN % 1)
+        self.card.run(MANGA + SECOND)
+        self.shows("Bay", "Panels")
+        self.launches(self.LIST + self.SWITCH + CONTINUE, self.MADE % 1)
+
+    def test_no_switch_without_a_choice(self):
+        self.ash(own=None)
+        self.card.run(self.LIST + self.SWITCH)  # there, it goes on with the next chapter
+        self.assertEqual(self.card.launched(), [f"reader {self.MADE % 1}"])
+        self.launches(self.tap("Chapter 2"), self.MADE % 2)
+        self.card.run(self.LIST)
+        self.assertNotIn("Panels", self.card.texts())
+        self.card.run(self.tap("Chapter 2", held=True))
+        self.shows("Mark as read")
+        self.assertNotIn("Open as whole pages", self.card.texts())
+
+    def test_held_for_once(self):
+        self.ash()
+        self.launches(self.tap("Open as whole pages", self.tap("Chapter 1", held=True)), self.OWN % 1)
+        self.launches(self.tap("Chapter 1"), self.MADE % 1)
+        self.card.run(self.LIST + self.SWITCH)
+        self.launches(self.tap("Open as panels", self.tap("Chapter 2", held=True)), self.MADE % 2)
+        self.launches(self.tap("Chapter 2"), self.OWN % 2)
+
+    def test_marks_are_for_both(self):
+        self.ash()
+        self.card.run(self.tap("Mark as read", self.tap("Chapter 1", held=True)))
+        self.assertEqual(self.card.texts().count("Read"), 1)
+        self.card.run()
+        self.card.run(MANGA)
+        self.shows("1/4")
+
+    def test_counts_once(self):
+        self.ash()
+        self.card.opened((self.MADE % 1, 100), (self.OWN % 1, 40), (self.OWN % 2, 100))
+        self.card.run()
+        self.shows("Ash", "Chapter 1", "2/4")
+        self.card.run(RECENT)
+        self.assertEqual((self.card.texts().count("Chapter 1"), self.card.texts().count("Chapter 2")), (1, 1), "at the top, and one row")
+        self.card.run(self.LIST)
+        self.assertEqual(self.card.texts().count("Read"), 2)
+        # Read again in pages: still read, and the panel shows where that is.
+        self.card.opened((self.OWN % 1, 10), (self.MADE % 1, 100), (self.OWN % 2, 100))
+        self.card.run()
+        self.shows("2/4", "10%")
+        self.launches(PANEL, self.OWN % 1)
+
+    def test_resumes_the_version_read(self):
+        self.ash()
+        self.card.opened((self.MADE % 2, 30))
+        self.launches(PANEL, self.MADE % 2)
+        self.card.run(LIST)
+        self.shows("30%")
+        # Read: the next one is as the switch says.
+        self.card.opened((self.OWN % 1, 100))
+        self.launches(PANEL, self.MADE % 2)
+
+    def test_comes_back_to_the_series(self):
+        self.ash()
+        self.card.run(self.tap("Chapter 1"))
+        self.card.opened((self.MADE % 1, 100))
+        self.card.run()
+        self.shows("Ash", "Read", "Continue: Chapter 2", "Panels")
+        self.card.run(self.tap("Chapter 1"))
+        self.card.opened((self.MADE % 2, 100), (self.MADE % 1, 100))
+        self.card.run()
+        self.assertEqual(self.card.texts().count("Read"), 2)
+
+    def test_added_later(self):
+        self.card.series("/Mangas/Ash", chapters("Ash", 1, 3))
+        self.card.opened((self.OWN % 1, 100))
+        self.card.run()
+        self.card.series("/Mangas/Ash/Panels", chapters("Ash", 1, 2))
+        self.card.opened((self.MADE % 2, 100), (self.OWN % 1, 100))
+        self.card.run()  # without Refresh: opening the series is enough
+        self.shows("Ash", "Chapter 2", "2/3")
+        self.card.run(self.LIST)
+        self.shows("Panels")
+        self.assertEqual(self.card.texts().count("Read"), 2)
+        self.refresh()
+        self.shows("2/3")
+        # And gone again: the chapters stay.
+        for file in (self.card.root / "Mangas/Ash/Panels").iterdir():
+            file.unlink()
+        self.card.run(self.LIST)
+        self.assertNotIn("Panels", self.card.texts())
+        self.launches(self.tap("Chapter 1"), self.OWN % 1)
+
+    def test_buttons_only(self):
+        self.ash()
+        self.card.run("cn", touch=False)
+        self.shows("Chapter 1", "Chapter 2")
+        self.assertNotIn("Panels", self.card.texts())
+        self.launches("cnc", self.MADE % 2, touch=False)
+
+    def test_stats(self):
+        self.ash()
+        self.card.read((self.MADE % 1, "x", 0, 20, True), (self.OWN % 2, "x", 0, 10, True))
+        self.card.run(MENU)
+        self.card.run(MENU + self.card.at("Reading Stats"))
+        self.assertNotIn("Panels", " ".join(self.card.texts()))
+        self.assertTrue(any("30m" in t for t in self.card.texts()), self.card.texts())
+
+
 PLANK = "x7 c2\n"  # the grey edge of one
 
 
@@ -1163,9 +1318,9 @@ class Looks(Screens):
 
 # Not twice.
 for name in [n for n in vars(Screens) if n.startswith("test_")]:
-    for one in range(3):
-        if name not in vars((Books, ReadingStats, Looks)[one]):
-            setattr((Books, ReadingStats, Looks)[one], name, None)
+    for one in range(4):
+        if name not in vars((Books, ReadingStats, Panels, Looks)[one]):
+            setattr((Books, ReadingStats, Panels, Looks)[one], name, None)
 
 
 if __name__ == "__main__":

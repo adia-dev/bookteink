@@ -11,6 +11,7 @@ pub mod library;
 pub mod planks;
 pub mod stats;
 
+use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec;
@@ -115,9 +116,26 @@ pub fn parent(path: &str) -> &str {
     }
 }
 
+/// The folder in a series that holds its chapters once more, made to be read panel by
+/// panel, each under the name it has in the series.
+const PANELS: &str = "Panels";
+
+/// The series a folder belongs to: its own, or for a `Panels` folder the one it is in.
+pub fn series_of(folder: &str) -> &str {
+    let (above, name) = (parent(folder), file_name(folder));
+    if name.eq_ignore_ascii_case(PANELS) && above != "/" { above } else { folder }
+}
+
 /// The folder of the series a manga file belongs to.
 pub fn folder_of(path: &str) -> &str {
-    parent(path)
+    series_of(parent(path))
+}
+
+/// The chapter a file is a version of, by its path in the series' own folder: all that is
+/// remembered goes by that.
+pub fn chapter_of(path: &str) -> Cow<'_, str> {
+    let (own, folder) = (parent(path), folder_of(path));
+    if own != folder && is_manga(file_name(path)) { Cow::Owned(join(folder, file_name(path))) } else { Cow::Borrowed(path) }
 }
 
 /// Where the app kept its files as Manga Shelf, going by where it is now. None when it
@@ -204,8 +222,10 @@ pub struct Series {
     pub grouped: bool,
     /// Every file's progress was asked for once.
     pub checked: bool,
-    /// What another version of the app keeps after these: written back as it was.
-    pub more: String,
+    /// The name of its `Panels` folder as the card has it, when there are chapters in it.
+    pub panels: String,
+    /// It is read in whole pages all the same.
+    pub whole: bool,
 }
 
 impl Series {
@@ -240,11 +260,44 @@ pub fn read_listing(listing: &str) -> Listing<'_> {
     found
 }
 
-/// The chapters of a series in reading order, from the listing of its folder.
-pub fn chapters(listing: &str) -> Vec<String> {
-    let mut all: Vec<String> = read_listing(listing).manga.into_iter().map(String::from).collect();
-    sort_by(&mut all, |a, b| file_cmp(a, b));
-    all
+/// One chapter of a series, and which versions of it there are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chapter {
+    pub file: String,
+    pub pages: bool,
+    pub panels: bool,
+}
+
+impl Chapter {
+    /// Whether it opens as panels. `whole`: whole pages are wanted, where there are any.
+    pub fn as_panels(&self, whole: bool) -> bool {
+        self.panels && !(whole && self.pages)
+    }
+}
+
+/// The chapters of a series in reading order, and the name of its `Panels` folder when it
+/// has chapters. `names` is the listing of its folder, and then `Panels/name` for each
+/// file in that one.
+pub fn chapters(names: &str) -> (Vec<Chapter>, String) {
+    let mut panels = String::new();
+    let mut all: BTreeMap<&str, (bool, bool)> = BTreeMap::new();
+    for line in names.lines().filter(|l| is_manga(file_name(l))) {
+        match line.split_once('/') {
+            Some((folder, name)) => {
+                all.entry(name).or_default().1 = true;
+                panels = folder.into();
+            }
+            None => all.entry(line).or_default().0 = true,
+        }
+    }
+    let mut all: Vec<Chapter> = all.into_iter().map(|(name, (pages, panels))| Chapter { file: name.into(), pages, panels }).collect();
+    sort_by(&mut all, |a, b| file_cmp(&a.file, &b.file));
+    (all, panels)
+}
+
+/// The `Panels` folder among a series' folders.
+pub fn panels_folder<'a>(folder: &str, listing: &'a str) -> Option<&'a str> {
+    if folder == "/" { None } else { listing.lines().find_map(|line| line.strip_suffix('/').filter(|n| n.eq_ignore_ascii_case(PANELS))) }
 }
 
 /// Every manga series on the card, and the path of every book. `list` gives a folder's
@@ -257,13 +310,24 @@ pub fn scan(mut list: impl FnMut(&str) -> Option<String>) -> (Vec<Series>, Vec<S
         let Some(listing) = list(&path) else { continue };
         let Listing { manga: files, books: here, folders } = read_listing(&listing);
         books.extend(here.iter().map(|name| join(&path, name)));
+        // Its chapters made for panels are the series' own, not a series beside it.
+        let within = panels_folder(&path, &listing).filter(|_| depth < MAX_DEPTH);
+        let more = within.and_then(|name| list(&join(&path, name))).unwrap_or_default();
+        let more = read_listing(&more);
         if depth < MAX_DEPTH {
-            todo.extend(folders.iter().map(|name| (join(&path, name), depth + 1)));
+            todo.extend(folders.iter().filter(|&&name| within != Some(name)).map(|name| (join(&path, name), depth + 1)));
         }
-        if let Some(first) = files.first() {
+        if let Some(name) = within {
+            let inside = join(&path, name);
+            books.extend(more.books.iter().map(|book| join(&inside, book)));
+            todo.extend(more.folders.iter().filter(|_| depth + 1 < MAX_DEPTH).map(|name| (join(&inside, name), depth + 2)));
+        }
+        if let Some(first) = files.first().or(more.manga.first()) {
             let grouped = is_group(file_name(&path), first);
-            let files = files.len().min(u16::MAX as usize) as u16;
-            found.push(Series { path, files, read: 0, grouped, checked: false, more: String::new() });
+            let own: BTreeMap<&str, ()> = map_of(files.iter().filter(|_| !more.manga.is_empty()).map(|&f| (f, ())));
+            let count = files.len() + more.manga.iter().filter(|f| !own.contains_key(*f)).count();
+            let panels = String::from(within.filter(|_| !more.manga.is_empty()).unwrap_or_default());
+            found.push(Series { path, files: count.min(u16::MAX as usize) as u16, read: 0, grouped, checked: false, panels, whole: false });
         }
     }
     (found, books)
@@ -338,9 +402,10 @@ pub fn write_index(shelf: &[Series]) -> String {
             out.push('\t');
             push_number(&mut out, value as u32);
         }
-        if !s.more.is_empty() {
-            out.push('\t');
-            out.push_str(&s.more);
+        if !s.panels.is_empty() {
+            out.push('\t'); // 0.6 does not look this far
+            out.push_str(&s.panels);
+            out.push_str(if s.whole { "\t1" } else { "\t0" });
         }
         out.push('\n');
     }
@@ -355,13 +420,24 @@ pub fn read_index(data: &[u8]) -> Option<Vec<Series>> {
     };
     body.lines()
         .map(|line| {
-            let mut fields = line.splitn(6, '\t');
+            let mut fields = line.split('\t');
             let path = fields.next().filter(|p| p.starts_with('/'))?;
             let mut value = || fields.next()?.parse::<u16>().ok();
             let (files, read, grouped, checked) = (value()?, value()?, value()? != 0, value()? != 0);
-            Some(Series { path: String::from(path), files, read, grouped, checked, more: String::from(fields.next().unwrap_or_default()) })
+            let panels = String::from(fields.next().unwrap_or_default());
+            Some(Series { path: String::from(path), files, read, grouped, checked, panels, whole: fields.next() == Some("1") })
         })
         .collect()
+}
+
+/// The `Panels` folders 0.5 knew of: it kept their names at the end of the lines.
+pub fn panels_in(index: &[u8]) -> Vec<String> {
+    let folder = |line: &str| {
+        let mut fields = line.split('\t');
+        let path = fields.next().filter(|p| p.starts_with('/'))?;
+        fields.nth(4).filter(|name| !name.is_empty()).map(|name| join(path, name))
+    };
+    unseal(INDEX, index).unwrap_or_default().lines().filter_map(folder).collect()
 }
 
 pub fn push_number(out: &mut String, value: u32) {
@@ -600,11 +676,46 @@ mod tests {
     }
 
     #[test]
-    fn index_of_another_version() {
-        let index = seal(INDEX, "/m/Fox\t1\t0\t0\t1\tsome\t1\n/m/Cat\t1\t0\t0\t1\n");
-        let list = read_index(index.as_bytes()).unwrap();
-        assert_eq!((list[0].more.as_str(), list[1].more.as_str()), ("some\t1", ""));
-        assert_eq!(write_index(&list), index);
+    fn panels_folders() {
+        let map: HashMap<&str, &str> = [("/", "m/\nPanels/\n"), ("/m", "Fox/\n"), ("/m/Fox", "Fox 1.xtch\npanels/\nExtra/\n"), ("/m/Fox/panels", "Fox 1.xtch\n"), ("/m/Fox/Extra", "a.xtch\n"), ("/Panels", "b.xtch\n")].into();
+        let (found, _) = scan(|path| map.get(path).map(|s| s.to_string()));
+        let mut names: Vec<&str> = found.iter().map(|s| s.path.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["/Panels", "/m/Fox", "/m/Fox/Extra"]);
+        assert_eq!(chapter_of("/m/Fox/Panels/Fox 1.xtch"), "/m/Fox/Fox 1.xtch");
+        for own in ["/m/A/A 1.xtch", "/Panels/A 1.xtch", "/A 1.xtch", "/m/A/Panels/notes.txt"] {
+            assert_eq!(chapter_of(own), own);
+        }
+        // The list as 0.5 kept it.
+        let index = seal(INDEX, "/m/Fox\t1\t0\t0\t1\tpanels\n/m/Cat\t1\t0\t0\t1\n");
+        assert_eq!(panels_in(index.as_bytes()), ["/m/Fox/panels"]);
+        assert_eq!(read_index(index.as_bytes()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn panel_versions() {
+        let (all, folder) = chapters("A 2.xtch\nA 10.xtch\nPanels/\nA 1.xtch\nnotes.txt\nPanels/A 10.xtch\nPanels/A 3.xtch\nPanels/._A 1.xtch\nPanels/A 1.xtch\n");
+        let seen: Vec<_> = all.iter().map(|c| (c.file.as_str(), c.as_panels(false), c.as_panels(true))).collect();
+        assert_eq!(seen, [("A 1.xtch", true, false), ("A 2.xtch", false, false), ("A 3.xtch", true, true), ("A 10.xtch", true, false)]);
+        assert_eq!(folder, "Panels");
+        assert_eq!(chapters("Panels/\n"), (vec![], String::new()));
+
+        let mut found = card(&[
+            ("/", "m/\n"),
+            ("/m", "A/\nB/\nC/\n"),
+            ("/m/A", "A 1.xtch\nA 2.xtch\nPanels/\n"),
+            ("/m/A/Panels", "A 2.xtch\nA 3.xtch\nextra/\n"),
+            ("/m/A/Panels/extra", "x.xtch\n"),
+            ("/m/B", "panels/\n"),
+            ("/m/B/panels", "B 1.xtch\n"),
+            ("/m/C", "Panels/\nC 1.xtch\n"),
+            ("/m/C/Panels", ""),
+        ]);
+        found.sort_by(|a, b| a.path.cmp(&b.path));
+        let seen: Vec<_> = found.iter().map(|s| (s.path.as_str(), s.files, s.panels.as_str())).collect();
+        assert_eq!(seen, [("/m/A", 3, "Panels"), ("/m/A/Panels/extra", 1, ""), ("/m/B", 1, "panels"), ("/m/C", 1, "")]);
+        found[0].whole = true;
+        assert_eq!(read_index(write_index(&found).as_bytes()).unwrap(), found);
     }
 
     #[test]

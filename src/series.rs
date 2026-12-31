@@ -4,6 +4,8 @@
 use super::*;
 use shelf::kept::Row;
 
+/// The button that chooses between panels and pages.
+const SWITCH_W: i32 = 116;
 /// Space between things on the page about a title.
 const GAP: i32 = 16;
 
@@ -28,6 +30,8 @@ impl Shelf {
                 };
                 let row = |&at: &usize| Row {
                     file: self.lib.books[at].path.clone(),
+                    pages: false,
+                    panels: false,
                     marked: false,
                     percent: 0,
                     label: self.lib.volume_label(at),
@@ -39,8 +43,8 @@ impl Shelf {
             }
         };
         let path = self.lib.manga[at].path.clone();
-        let files = shelf::chapters(&self.list(&path).unwrap_or_default());
-        if files.is_empty() {
+        let (versions, panels) = shelf::chapters(&self.names(&path));
+        if versions.is_empty() {
             self.say("These chapters are not on the card any more.\nTap to go back.");
             dsn_wait_event();
             self.lib.manga.remove(at);
@@ -49,11 +53,17 @@ impl Shelf {
             self.flush();
             return None;
         }
+        let known = &mut self.lib.manga[at];
+        let more = !panels.is_empty() && known.panels != panels;
+        if known.panels != panels {
+            known.panels = panels.clone();
+            self.dirty = true;
+        }
         let known = &self.lib.manga[at];
-        let rows = files.into_iter().map(|file| Row { file, marked: false, percent: 0, label: String::new() }).collect();
-        let mut list = List { name: known.name().into(), path, rows };
+        let rows = versions.into_iter().map(|c| Row { file: c.file, pages: c.pages, panels: c.panels, marked: false, percent: 0, label: String::new() }).collect();
+        let mut list = List { name: known.name().into(), path, panels, whole: known.whole, rows };
         let full = || (0..list.rows.len()).map(|i| list.full(i)).collect::<Vec<_>>();
-        if !known.checked {
+        if !known.checked || more {
             if list.rows.len() > 40 {
                 self.say("Checking what you have read…");
             }
@@ -78,7 +88,7 @@ impl Shelf {
     pub fn go_on(&mut self, item: &Item) {
         if let Some(mut list) = self.files_of(item) {
             match list.next() {
-                Some(next) => self.open(&list.full(next), Some(&list)),
+                Some(next) => self.open(&list.file(next, list.whole), Some(&list)),
                 None => self.chapters(&mut list),
             }
         }
@@ -100,7 +110,7 @@ impl Shelf {
                 let from = shelf::planks::share(count, spines, k).0;
                 self.chapters_from(&mut list, Some(from));
             } else if first + k < count {
-                self.open(&list.full(first + k), Some(&list));
+                self.open(&list.file(first + k, false), Some(&list));
             }
         }
     }
@@ -112,6 +122,7 @@ impl Shelf {
     /// `from`: the first to show, if not the one to go on with.
     fn chapters_from(&mut self, list: &mut List, from: Option<usize>) {
         let count = list.rows.len();
+        let choice = list.choice();
         let mut next = list.next();
         let head = self.head();
         let foot = if self.touch { BUTTON_H + 12 } else { 0 };
@@ -121,10 +132,13 @@ impl Shelf {
         let mut focus = from.or(next).unwrap_or(0);
         let mut page = focus / per;
         let mut drawn = None;
+        // With a choice between panels and pages, a switch at the bottom left.
+        let switch = rect(GUTTER, self.h - BUTTON_H - 6, if choice && self.touch { SWITCH_W } else { 0 }, BUTTON_H);
         let jump = if pages > 2 { self.w / 3 } else { 0 };
         loop {
+            let whole = list.whole;
             dsn_back_button(0, 0, self.w - jump, head);
-            if drawn != Some((page, focus)) {
+            if drawn != Some((page, focus, whole)) {
                 dsn_clear();
                 self.top_bar(&list.name, head, page, pages);
                 for (row, i) in (page * per..count.min((page + 1) * per)).enumerate() {
@@ -138,19 +152,28 @@ impl Shelf {
                         100 => String::from("Read"),
                         p => number(p as usize) + "%",
                     };
-                    let side = if state.is_empty() { 0 } else { width(&state, DSN_FONT_SMALL) + 8 };
+                    let mut side = if state.is_empty() { 0 } else { width(&state, DSN_FONT_SMALL) + 8 };
                     text(rect(self.w - 16 - side, y, side, row_h), &state, DSN_FONT_SMALL, DSN_ALIGN_RIGHT, 1, 0);
+                    if list.as_panels(i, whole) {
+                        panel_mark(self.w - 16 - side - 20, y + row_h / 2 - 9);
+                        side += 28;
+                    }
                     let bold = if Some(i) == next { DSN_TEXT_BOLD } else { 0 };
                     text(rect(16, y, self.w - 40 - side, row_h), &list.label(i), DSN_FONT_BODY, DSN_ALIGN_LEFT, 1, bold);
+                }
+                if switch.w > 0 {
+                    // What chapters open as; a tap changes it.
+                    button(switch, if whole { "Pages" } else { "Panels" }, false, false);
                 }
                 if foot > 0
                     && let Some(next) = next
                 {
                     let label = String::from(if list.rows.iter().all(|r| r.percent == 0) { "Start: " } else { "Continue: " }) + &list.label(next);
-                    button(rect(GUTTER, self.h - BUTTON_H - 6, self.w - 2 * GUTTER, BUTTON_H), &label, true, false);
+                    let left = if switch.w > 0 { GUTTER + switch.w + 8 } else { GUTTER };
+                    button(rect(left, switch.y, self.w - GUTTER - left, BUTTON_H), &label, true, false);
                 }
                 dsn_refresh();
-                drawn = Some((page, focus));
+                drawn = Some((page, focus, whole));
             }
 
             let event = dsn_wait_event();
@@ -178,6 +201,10 @@ impl Shelf {
                             }
                             drawn = None;
                         }
+                    } else if switch.has(ev_x(event), y) {
+                        if !held {
+                            self.switch(list);
+                        }
                     } else if foot > 0 && y >= self.h - foot {
                         chosen = next.filter(|_| !held);
                     } else {
@@ -198,16 +225,26 @@ impl Shelf {
                     if earlier {
                         lines.push("Mark all up to here as read");
                     }
+                    // The other version, for this once; without touch, there is no switch.
+                    let marks = lines.len();
+                    if list.rows[at].pages && list.rows[at].panels {
+                        lines.push(if whole { "Open as panels" } else { "Open as whole pages" });
+                    }
+                    if choice && !self.touch {
+                        lines.push(if whole { "Read the series as panels" } else { "Read the series as pages" });
+                    }
                     match self.pick(self.dialog(lines.len()), &lines, None) {
                         Some(0) => self.mark_list(list, at..at + 1, !read),
-                        Some(_) => self.mark_list(list, 0..at + 1, true),
+                        Some(i) if i < marks => self.mark_list(list, 0..at + 1, true),
+                        Some(i) if lines[i].starts_with("Open") => self.open(&list.file(at, !whole), Some(list)),
+                        Some(_) => self.switch(list),
                         None => {}
                     }
                     next = list.next();
                     drawn = None;
                 }
                 Some(at) => {
-                    self.open(&list.full(at), Some(list));
+                    self.open(&list.file(at, whole), Some(list));
                     drawn = None;
                 }
                 None => {}
@@ -222,6 +259,17 @@ impl Shelf {
         let files: Vec<String> = which.map(|i| list.full(i)).collect();
         self.mark(&files, read);
         self.fill(list);
+    }
+
+    /// From panels to whole pages for this series, and back.
+    fn switch(&mut self, list: &mut List) {
+        self.ready(list);
+        list.whole = !list.whole;
+        if let Some(s) = self.lib.manga.iter_mut().find(|s| s.path == list.path) {
+            s.whole = list.whole;
+            self.dirty = true;
+            self.flush();
+        }
     }
 
     // ---- about one title ----

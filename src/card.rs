@@ -6,7 +6,7 @@ use super::*;
 use shelf::epub::{self, Meta, ReadAt};
 use shelf::kept::{self, COVER, COVERS, Kept, List, Marks, Slots};
 use shelf::stats::{self, Heard, Stats};
-use shelf::folder_of;
+use shelf::{chapter_of, folder_of};
 
 /// All but the list of books, the covers and the last visit.
 const KEPT: &str = "kept.bin";
@@ -164,8 +164,12 @@ impl Shelf {
             if list.rows[at].marked {
                 return None; // what counts then is not in the list
             }
-            let percent = dsn_book_progress(one.path.as_bytes());
-            self.asked.push((one.path.clone(), percent));
+            let mut percent = -1;
+            for file in [list.file(at, false), list.file(at, true)].iter().take(1 + (list.rows[at].pages && list.rows[at].panels) as usize) {
+                let said = dsn_book_progress(file.as_bytes());
+                self.asked.push((file.clone(), said));
+                percent = percent.max(said);
+            }
             list.rows[at].percent = percent.clamp(0, 100) as u8;
         }
         self.opened.clear();
@@ -189,7 +193,8 @@ impl Shelf {
         let data = self.read_all(&path);
         let known = Known::read(&data);
         let update = known.is_none() && dsn_fs_read_at(path.as_bytes(), 0, &mut [0]) < 0;
-        let known = if update { self.earlier() } else { known.unwrap_or_default() };
+        let mut panels = Vec::new();
+        let known = if update { self.earlier(&mut panels) } else { known.unwrap_or_default() };
         self.marks = known.marks.unwrap_or_else(|| self.marks_elsewhere());
         let no_stats = known.stats.is_none();
         self.stats = known.stats.unwrap_or_else(|| self.stats_elsewhere());
@@ -204,7 +209,7 @@ impl Shelf {
             resort = true;
         }
         let long = no_stats || known.progress.is_none() || known.manga.is_none() || update;
-        let (first_time, uncounted, whole) = (known.progress.is_none(), known.manga.is_none(), books.is_some() && known.manga.is_some());
+        let (first_time, uncounted, whole) = (known.progress.is_none(), known.manga.is_none(), books.is_some() && known.manga.as_ref().is_some_and(|m| m.iter().all(|s| shelf::series_of(&s.path) == s.path)));
         self.progress = known.progress.unwrap_or_default();
         self.lib.manga = known.manga.unwrap_or_default();
         self.lib.books = books.unwrap_or_default();
@@ -228,14 +233,12 @@ impl Shelf {
             self.save_books();
         }
         if update {
-            if !self.marks.is_empty() {
-                self.write(MARKS, &self.marks.to_bytes());
-            }
+            self.count_panels(panels);
             if self.marks.raise(&mut self.progress) {
                 for at in 0..self.lib.manga.len() {
                     let path = self.lib.manga[at].path.clone();
-                    let files = shelf::chapters(&self.list(&path).unwrap_or_default());
-                    let read = files.iter().filter(|f| self.progress.get(&shelf::join(&path, f)) == 100).count();
+                    let files = shelf::chapters(&self.names(&path)).0;
+                    let read = files.iter().filter(|c| self.progress.get(&shelf::join(&path, &c.file)) == 100).count();
                     self.lib.manga[at].read = read.min(u16::MAX as usize) as u16;
                 }
             }
@@ -262,7 +265,7 @@ impl Shelf {
 
     /// What versions before 0.6 kept, each in a file of its own; or before 0.3 beside the
     /// app, in the folder it had as Manga Shelf. That one is only ever read.
-    fn earlier(&mut self) -> Known {
+    fn earlier(&mut self, panels: &mut Vec<String>) -> Known {
         let moved = !self.old.is_empty() && self.read_all(&self.own("progress.bin")).is_empty();
         let find = |name: &str| {
             let own = self.read_all(&self.own(name));
@@ -277,15 +280,24 @@ impl Shelf {
         if let Some(view) = core::str::from_utf8(&view).ok().and_then(View::read_earlier) {
             self.view = view;
         }
-        let order = if order.ends_with(b"\n") { lines(&order) } else { Vec::new() };
+        *panels = shelf::panels_in(&index);
+        let mut seen: Vec<String> = Vec::new();
+        if order.ends_with(b"\n") {
+            for path in lines(&order).iter().map(|p| shelf::series_of(p)) {
+                if !seen.iter().any(|p| p == path) {
+                    seen.push(path.into());
+                }
+            }
+        }
         // Without a sum in it, as up to 0.2, it is taken as it is.
         let progress = Progress::from_bytes(&progress, library::read_books(&books).is_none());
         let mine = self.stats_elsewhere();
-        let stats = Stats::from_bytes(&stats).map(|mut s| {
+        let stats = Stats::from_bytes(&stats).map(|s| {
+            let mut s = s.joined();
             s.absorb(&mine);
             s
         });
-        Known { progress, order, manga: shelf::read_index(&index), stats, ..Known::default() }
+        Known { progress, order: seen, manga: shelf::read_index(&index), stats, ..Known::default() }
     }
 
     /// The other copy of what was marked by hand, and what 0.4 and 0.5 knew of chapters
@@ -306,6 +318,32 @@ impl Shelf {
             }
         }
         stats
+    }
+
+    /// The files in a series' folder, and those in its `Panels` folder as `Panels/name`.
+    pub fn names(&mut self, path: &str) -> String {
+        let mut names = self.list(path).unwrap_or_default();
+        if let Some(folder) = shelf::panels_folder(path, &names).map(String::from) {
+            let more = self.list(&shelf::join(path, &folder)).unwrap_or_default();
+            for name in shelf::read_listing(&more).manga {
+                names = names + "\n" + &folder + "/" + name;
+            }
+        }
+        names
+    }
+
+    /// Chapters read as the versions in these `Panels` folders count as read.
+    fn count_panels(&mut self, folders: Vec<String>) {
+        for folder in folders {
+            let listing = self.list(&folder).unwrap_or_default();
+            for name in shelf::read_listing(&listing).manga {
+                let path = shelf::join(&folder, name);
+                self.learn(&path, self.ask(&path).0);
+            }
+        }
+        if !self.marks.is_empty() {
+            self.write(MARKS, &self.marks.to_bytes());
+        }
     }
 
     /// What was opened last; none is added while the app runs. CrossPoint opens three files
@@ -335,14 +373,25 @@ impl Shelf {
         for (at, one) in latest.iter().enumerate() {
             let known = before.iter().find(|b| b.path == one.path).filter(|_| at >= new && !lately.contains(&one.path));
             asked.push(known.cloned().unwrap_or_else(|| {
-                Heard { path: one.path.clone(), percent: self.progress_of(&one.path) }
+                let percent = self.progress_of(&one.path);
+                let other = self.other(&one.path).filter(|_| percent < 100);
+                let most = other.map_or(-1, |file| self.progress_of(&file)).max(percent);
+                Heard { path: one.path.clone(), percent, most }
             }));
         }
-        let recent = |(one, heard): (Opened, &Heard)| {
-            let (said, new) = (heard.percent, !before.contains(heard));
-            Recent { said, new, percent: self.marks.apply(&one.path, said), path: one.path, title: one.title, author: one.author }
-        };
-        let recents = latest.into_iter().zip(&asked).map(recent).collect();
+        let mut recents: Vec<Recent> = Vec::new();
+        for (one, heard) in latest.into_iter().zip(&asked) {
+            let path = chapter_of(&one.path).into_owned();
+            if recents.iter().any(|r| r.path == path) {
+                continue; // another version of it was opened later
+            }
+            let said = heard.most;
+            // Of the version being read, also when another one was read to the end.
+            let shown = self.marks.apply(&path, said);
+            let percent = if shown == said { heard.percent } else { shown };
+            let new = !before.contains(heard);
+            recents.push(Recent { path, file: one.path, said, new, title: one.title, author: one.author, percent });
+        }
         self.recents = recents;
         self.dirty |= asked != before;
         self.heard = asked;
@@ -352,6 +401,27 @@ impl Shelf {
     fn progress_of(&self, file: &str) -> i32 {
         let known = self.asked.iter().find(|a| a.0 == file);
         known.map_or_else(|| dsn_book_progress(file.as_bytes()), |a| a.1)
+    }
+
+    /// The other version of a manga file: the chapter's own, or the one in `Panels`.
+    fn other(&self, path: &str) -> Option<String> {
+        if !is_manga(file_name(path)) {
+            return None;
+        }
+        let chapter = chapter_of(path);
+        if *chapter != *path {
+            return Some(chapter.into_owned());
+        }
+        let s = self.lib.manga.iter().find(|s| !s.panels.is_empty() && s.path == folder_of(path))?;
+        Some(shelf::join(&shelf::join(&s.path, &s.panels), file_name(path)))
+    }
+
+    /// How far CrossPoint says a file was read, in the version that got furthest, and how
+    /// many versions of it were ever opened.
+    fn ask(&self, path: &str) -> (i32, usize) {
+        let one = self.progress_of(path);
+        let two = self.other(path).map_or(-1, |file| self.progress_of(&file));
+        (one.max(two), (one >= 0) as usize + (two >= 0) as usize)
     }
 
     /// Reads what CrossPoint has logged since last time. Returns the files read then.
@@ -397,15 +467,15 @@ impl Shelf {
 
     /// How far a file was read, as CrossPoint and the marks have it.
     fn far(&self, path: &str) -> i32 {
-        self.marks.apply(path, self.progress_of(path))
+        self.marks.apply(path, self.ask(path).0)
     }
 
     /// Asks how far these files were read. The recent books come with that already, but
     /// they are only ten: a long evening of chapters is more.
     fn look_up(&mut self, files: &[String]) {
         for path in files {
-            if !self.recents.iter().any(|r| r.path == *path) {
-                self.learn(path, self.progress_of(path));
+            if !self.recents.iter().any(|r| *r.path == *chapter_of(path)) {
+                self.learn(path, self.ask(path).0);
             }
         }
     }
@@ -419,12 +489,12 @@ impl Shelf {
         let limit = caches.filter(|&n| n > 0).unwrap_or(usize::MAX);
         let mut asked = BTreeMap::new();
         let mut opened = 0;
-        let first: Vec<String> = self.recents.iter().map(|r| r.path.clone()).chain(lately.iter().cloned()).collect();
+        let first: Vec<String> = self.recents.iter().map(|r| r.path.clone()).chain(lately.iter().map(|p| chapter_of(p).into_owned())).collect();
         for path in first {
             if !asked.contains_key(&path) {
-                let percent = self.progress_of(&path);
+                let (percent, versions) = self.ask(&path);
                 self.learn(&path, percent);
-                opened += (percent >= 0 && is_manga(file_name(&path))) as usize;
+                opened += if is_manga(file_name(&path)) { versions } else { 0 };
                 asked.insert(path, ());
             }
         }
@@ -432,15 +502,15 @@ impl Shelf {
         let all: usize = self.lib.manga.iter().map(|s| s.files as usize).sum();
         for at in 0..self.lib.manga.len() {
             let path = self.lib.manga[at].path.clone();
-            let files: Vec<String> = shelf::chapters(&self.list(&path).unwrap_or_default()).iter().map(|f| shelf::join(&path, f)).collect();
+            let files: Vec<String> = shelf::chapters(&self.names(&path)).0.iter().map(|c| shelf::join(&path, &c.file)).collect();
             if opened < limit && (done == 0 || done / 1000 != (done + files.len()) / 1000) {
                 self.say(&(String::from("Checking what you have read… ") + &number(done) + "/" + &number(all)));
             }
             done += files.len();
             for file in files.iter().filter(|f| !asked.contains_key(f.as_str())) {
-                let percent = if opened < limit { self.progress_of(file) } else { -1 };
+                let (percent, versions) = if opened < limit { self.ask(file) } else { (-1, 0) };
                 self.progress.set(file, self.marks.apply(file, percent));
-                opened += (percent >= 0) as usize;
+                opened += versions;
             }
             self.count(at, &files);
         }
@@ -483,9 +553,11 @@ impl Shelf {
         String::from_utf8_lossy(&text[..n]).into_owned()
     }
 
-    /// Takes in how far CrossPoint says a file was read.
+    /// Takes in how far CrossPoint says that the chapter this is a version of was read, in
+    /// any version.
     fn learn(&mut self, path: &str, theirs: i32) {
-        self.note(path, self.marks.apply(path, theirs));
+        let chapter = chapter_of(path);
+        self.note(&chapter, self.marks.apply(&chapter, theirs));
     }
 
     /// Records one file's progress and keeps its series' count right.
@@ -507,7 +579,7 @@ impl Shelf {
         for path in files {
             let shown = self.progress.get(path);
             if shown != percent {
-                let theirs = self.marks.theirs(path, shown).unwrap_or_else(|| self.progress_of(path));
+                let theirs = self.marks.theirs(path, shown).unwrap_or_else(|| self.ask(path).0);
                 self.marks.set(path, percent, theirs);
                 self.note(path, percent as i32);
                 for r in self.recents.iter_mut().filter(|r| r.path == *path) {
@@ -634,13 +706,20 @@ impl Shelf {
         self.say("Looking for books and manga on the card…");
         let old = core::mem::take(&mut self.lib.manga);
         let (mut manga, paths) = shelf::scan(|path| if path == self.home { None } else { self.list(path) });
+        // Chapters made for panels since: some may be read already.
+        let mut fresh = Vec::new();
         for s in &mut manga {
-            if let Some(o) = old.iter().find(|o| o.path == s.path) {
-                (s.read, s.more) = (o.read.min(s.files), o.more.clone());
+            let o = old.iter().find(|o| o.path == s.path);
+            if !s.panels.is_empty() && o.is_none_or(|o| o.panels != s.panels) {
+                fresh.push(shelf::join(&s.path, &s.panels));
+            }
+            if let Some(o) = o {
+                (s.read, s.whole) = (o.read.min(s.files), o.whole);
                 // Asked again when it opens: CrossPoint logs nothing while its clock is not set.
             }
         }
         self.lib.manga = manga;
+        self.count_panels(fresh);
 
         let mut old = core::mem::take(&mut self.lib.books);
         let sizes: BTreeMap<&str, u32> = shelf::map_of(old.iter().map(|b| (b.path.as_str(), b.size)));

@@ -184,7 +184,7 @@ impl Shelf {
                 None => {}
                 Some(Tap::Edit) => self.edit_cards(),
                 Some(Tap::Roll) => pick = self.roll(pick),
-                Some(Tap::File(at)) => self.open(&self.recents[at].path.clone(), None),
+                Some(Tap::File(at)) => self.open(&self.recents[at].file.clone(), None),
                 Some(Tap::Card(TODAY | MONTH | STREAK)) => self.stats_screen(0),
                 Some(Tap::Card(WEEK)) => self.stats_screen(1),
                 Some(Tap::Card(GO_ON)) => self.read_on(),

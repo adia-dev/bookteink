@@ -40,6 +40,8 @@ shown as examples: Bookteink comes with none.*
   finished titles, and gives the space of the current book to more covers.
 - **[At a glance](#at-a-glance)**, the button at the bottom right, is a page of cards: today, the
   week, the month, your streak, and something you have not begun yet.
+- **Experimental, on this branch only:** opens manga [panel by panel](PANELS.md), for chapters you
+  also have in that form.
 - In long lists, tap the page number to jump to a letter, a page or a chapter.
 - Reads title, author, series and description from EPUB files. TXT and MD files show their name.
 - Shows your **reading stats**: today, this week, your streak, a calendar, weeks and months, and

@@ -265,6 +265,10 @@ pub struct List {
     /// The series' folder; empty for books, which may lie anywhere.
     pub path: String,
     pub name: String,
+    /// The name of the `Panels` folder, if any.
+    pub panels: String,
+    /// Read in whole pages, though there are panels.
+    pub whole: bool,
     pub rows: Vec<Row>,
 }
 
@@ -272,6 +276,8 @@ pub struct List {
 pub struct Row {
     /// A chapter's name, or a book's path.
     pub file: String,
+    pub pages: bool,
+    pub panels: bool,
     /// Marked by hand: what CrossPoint says of it is not all there is.
     pub marked: bool,
     pub percent: u8,
@@ -291,7 +297,22 @@ impl List {
         if self.path.is_empty() { file.clone() } else { crate::join(&self.path, file) }
     }
 
-    /// Which one a file is.
+    pub fn as_panels(&self, i: usize, whole: bool) -> bool {
+        let row = &self.rows[i];
+        row.panels && !(whole && row.pages)
+    }
+
+    /// The file one opens as.
+    pub fn file(&self, i: usize, whole: bool) -> String {
+        if self.as_panels(i, whole) { crate::join(&crate::join(&self.path, &self.panels), &self.rows[i].file) } else { self.full(i) }
+    }
+
+    /// Whether both versions of some chapter are there.
+    pub fn choice(&self) -> bool {
+        self.rows.iter().any(|r| r.pages && r.panels)
+    }
+
+    /// Which one a file is, in either version.
     pub fn find(&self, file: &str) -> Option<usize> {
         let of_series = self.path.is_empty() || crate::folder_of(file) == self.path;
         let name = if self.path.is_empty() { file } else { crate::file_name(file) };
@@ -304,13 +325,13 @@ impl List {
     }
 
     fn write(&self, out: &mut String) {
-        for field in ["\n", &self.path, "\t", &self.name] {
+        for field in ["\n", &self.path, "\t", &self.name, "\t", &self.panels, if self.whole { "\t1" } else { "\t0" }] {
             out.push_str(field);
         }
         for r in &self.rows {
             out.push('\n');
             out.push_str(&r.file);
-            for value in [r.marked as u32, r.percent as u32] {
+            for value in [r.pages as u32 + 2 * r.panels as u32 + 4 * r.marked as u32, r.percent as u32] {
                 out.push('\t');
                 crate::push_number(out, value);
             }
@@ -321,20 +342,20 @@ impl List {
         }
     }
 
-    /// None when there is none, or as another version of the app wrote it.
+    /// None when there is none, or only the names of the files, as up to 0.7.
     fn read(text: &str) -> Option<List> {
         let mut lines = text.split('\n');
         let mut head = lines.next()?.split('\t');
-        let (path, name) = (head.next()?, head.next().filter(|_| head.next().is_none())?);
+        let (path, name, panels, whole) = (head.next()?, head.next()?, head.next()?, head.next()? == "1");
         let row = |line: &str| {
             let mut fields = line.split('\t');
             let file = fields.next()?.into();
-            let (marked, percent) = (fields.next()?.parse::<u32>().ok()?, fields.next()?.parse::<u8>().ok()?.min(100));
+            let (kind, percent) = (fields.next()?.parse::<u32>().ok()?, fields.next()?.parse::<u8>().ok()?.min(100));
             let label = fields.next().unwrap_or_default().into();
-            Some(Row { file, marked: marked == 1, percent, label })
+            Some(Row { file, pages: kind & 1 > 0, panels: kind & 2 > 0, marked: kind & 4 > 0, percent, label })
         };
         let rows: Vec<Row> = lines.map(row).collect::<Option<_>>()?;
-        (!rows.is_empty()).then(|| List { path: path.into(), name: name.into(), rows })
+        (!rows.is_empty()).then(|| List { path: path.into(), name: name.into(), panels: panels.into(), whole, rows })
     }
 }
 
@@ -407,12 +428,12 @@ mod tests {
 
     #[test]
     fn last_visit() {
-        let row = |file: &str, percent, label: &str| Row { file: file.into(), marked: percent > 50, percent, label: label.into() };
-        let list = List { path: "/a/b".into(), name: "b".into(), rows: vec![row("b 1.xtch", 100, ""), row("b 2.xtch", 0, "")] };
+        let row = |file: &str, percent, label: &str| Row { file: file.into(), pages: true, panels: percent > 0, marked: percent > 50, percent, label: label.into() };
+        let list = List { path: "/a/b".into(), name: "b".into(), panels: "Panels".into(), whole: true, rows: vec![row("b 1.xtch", 100, ""), row("b 2.xtch", 0, "")] };
         let data = session("1 2", "/a/b/b 1.xtch", Some(&list));
         assert_eq!(read_session(data.as_bytes()), Some(("1 2", "/a/b/b 1.xtch", Some(list.clone()))));
-        assert_eq!((list.label(0).as_str(), list.full(0).as_str()), ("Chapter 1", "/a/b/b 1.xtch"));
-        assert_eq!((list.find("/a/b/b 2.xtch"), list.find("/a/b 2.xtch"), list.next()), (Some(1), None, Some(1)));
+        assert_eq!((list.label(0).as_str(), list.file(0, false).as_str(), list.file(0, true).as_str()), ("Chapter 1", "/a/b/Panels/b 1.xtch", "/a/b/b 1.xtch"));
+        assert_eq!((list.find("/a/b/Panels/b 2.xtch"), list.find("/a/b 2.xtch"), list.next(), list.choice()), (Some(1), None, Some(1), true));
         let books = List { rows: vec![row("/x/1.epub", 7, "1. One")], ..List::default() };
         let data = session("1", "/x/1.epub", Some(&books));
         assert_eq!(read_session(data.as_bytes()), Some(("1", "/x/1.epub", Some(books.clone()))));
@@ -421,8 +442,6 @@ mod tests {
         assert_eq!(read_session(&data.as_bytes()[..data.len() - 1]), None);
         let old = crate::seal("session 1", "1\n/a/b 1.xtch\nb 1.xtch\nb 2.xtch"); // up to 0.7
         assert_eq!(read_session(old.as_bytes()), Some(("1", "/a/b 1.xtch", None)));
-        let other = crate::seal("session 1", "1\n/a/b/b 1.xtch\n/a/b\tb\tx\t0\nb 1.xtch\t3\t9");
-        assert_eq!(read_session(other.as_bytes()), Some(("1", "/a/b/b 1.xtch", None)));
     }
 
     #[test]

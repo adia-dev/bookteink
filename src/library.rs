@@ -439,7 +439,7 @@ mod tests {
     }
 
     fn library() -> Library {
-        let series = |path: &str| Series { path: path.into(), files: 3, read: 1, grouped: false, checked: true, more: String::new() };
+        let series = |path: &str| Series { path: path.into(), files: 3, read: 1, grouped: false, checked: true, panels: String::new(), whole: false };
         let mut l = Library {
             manga: vec![series("/m/Alpha"), series("/m/Zeta")],
             books: vec![
