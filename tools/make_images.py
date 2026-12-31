@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Builds docs/hero.png, docs/stats.png and docs/social-preview.png from the simulator screenshots in
-docs/. Needs Pillow.
+"""Builds docs/hero.png, docs/series.png, docs/stats.png and docs/social-preview.png from the
+simulator screenshots in docs/. Needs Pillow.
 
     make_images.py <a .ttf or .ttc font for the title>
 """
@@ -28,20 +28,21 @@ def place(canvas, picture, x, y):
     canvas.paste(picture, (x, y), picture)
 
 
-def three(target, *names):
+def row(target, *names):
     canvas = Image.new("RGB", (1500, 780), DESK)
     shots = [reader(name, 640) for name in names]
-    gap = (canvas.width - sum(shot.width for shot in shots)) // 4
+    gap = (canvas.width - sum(shot.width for shot in shots)) // (len(shots) + 1)
     x = gap
     for shot in shots:
         place(canvas, shot, x, (canvas.height - shot.height) // 2)
         x += shot.width + gap
-    canvas.save(DOCS / target, optimize=True)
+    canvas.convert("P", palette=Image.ADAPTIVE, colors=64).save(DOCS / target, optimize=True)
 
 
 def main(font):
-    three("hero.png", "home.png", "recent.png", "grid.png")
-    three("stats.png", "calendar.png", "trend.png", "titles.png")
+    row("hero.png", "home.png", "shelf.png", "widgets.png")
+    row("series.png", "stacks.png", "details.png", "chapters.png")
+    row("stats.png", "calendar.png", "trend.png", "titles.png")
 
     social = Image.new("RGB", (1280, 640), PAPER)
     draw = ImageDraw.Draw(social)

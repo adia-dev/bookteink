@@ -43,6 +43,7 @@ MANGA = [
     ("Hollow Tide", 16, 16, lambda x, y: 0.5 + 0.5 * math.sin(math.hypot(x - 20, y - 140) / 5)),
 ]
 
+
 # title, author, series, number, blurb, percent read (None: never opened), look
 BOOKS = [
     ("The Lighthouse Ledger", "Orla Fenwick", "", "", "A bookkeeper inherits a lighthouse and a ledger that lists ships before they sink. The next line is already written.", 42, "sea"),
@@ -195,6 +196,8 @@ def main(target):
         for start, secs, begin, end, title, path in reading_log(int(time.time())):
             row = {"doc": "0" * 32, "start": start, "secs": secs, "tz": 0, "from": begin, "to": end, "title": title, "path": path, "clk": 1}
             log.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+    books = [dict(zip(("path", "title", "author"), row.split("\t"))) | {"coverBmpPath": ""} for _, row in order[:10]]
+    (target / ".crosspoint/recent.json").write_text(json.dumps({"books": books}, ensure_ascii=False))
     (target / ".dessen").mkdir()
     (target / ".dessen/shelf.tsv").write_text("".join(row for _, row in order))
 
